@@ -1,0 +1,6 @@
+target/
+*.log
+package/
+result/
+media/
+ff/

@@ -1,0 +1,446 @@
+//! The board: what lies where. No drawing, no files, no window.
+
+use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+/// Imported media get this height on the board, so a 24 px icon and a 6000 px photo arrive equally readable.
+pub const IMPORT_HEIGHT: f32 = 512.0;
+/// Very wide media are held back to this width instead.
+pub const IMPORT_MAX_WIDTH: f32 = 1024.0;
+pub const GAP: f32 = 16.0;
+const HISTORY_LIMIT: usize = 300;
+
+pub type ItemId = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Image,
+    /// GIF, animated WebP, APNG: decoded in the app.
+    Animation,
+    Video,
+    /// SVG, PDF and Illustrator: redrawn sharp at every zoom.
+    Vector,
+    /// Kept and handed on, but it can't be drawn (EPS, unknown files).
+    File,
+}
+
+/// What a file is. The bytes live in the store under `hash`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Media {
+    pub hash: String,
+    pub name: String,
+    pub ext: String,
+    pub kind: MediaKind,
+    pub width: f32,
+    pub height: f32,
+    pub bytes: u64,
+    #[serde(default)]
+    pub alpha: bool,
+    /// Large videos stay where they are; everything else lies inside the board file.
+    #[serde(default)]
+    pub linked: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub duration: f64,
+    #[serde(default)]
+    pub fps: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Content {
+    Media(String),
+    Note(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    pub id: ItemId,
+    pub content: Content,
+    pub name: String,
+    /// Centre on the board.
+    pub x: f32,
+    pub y: f32,
+    /// Size before scaling and cropping.
+    pub w: f32,
+    pub h: f32,
+    pub sx: f32,
+    pub sy: f32,
+    /// Degrees, clockwise.
+    pub rot: f32,
+    /// Visible part, 0..1: left, top, right, bottom.
+    pub crop: [f32; 4],
+    #[serde(default)]
+    pub group: u64,
+}
+
+pub const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+impl Item {
+    pub fn centre(&self) -> Pos2 {
+        pos2(self.x, self.y)
+    }
+    pub fn set_centre(&mut self, p: Pos2) {
+        self.x = p.x;
+        self.y = p.y;
+    }
+    /// Half the visible size on the board, never negative.
+    pub fn half(&self) -> Vec2 {
+        vec2(self.w * (self.crop[2] - self.crop[0]) * self.sx.abs(), self.h * (self.crop[3] - self.crop[1]) * self.sy.abs()) * 0.5
+    }
+    /// Top left, top right, bottom right, bottom left as shown (before mirroring).
+    pub fn corners(&self) -> [Pos2; 4] {
+        let h = self.half();
+        [vec2(-h.x, -h.y), vec2(h.x, -h.y), vec2(h.x, h.y), vec2(-h.x, h.y)].map(|v| self.centre() + rotate(v, self.rot))
+    }
+    pub fn bounds(&self) -> Rect {
+        Rect::from_points(&self.corners())
+    }
+    pub fn contains(&self, p: Pos2) -> bool {
+        let v = rotate(p - self.centre(), -self.rot);
+        let h = self.half();
+        v.x.abs() <= h.x && v.y.abs() <= h.y
+    }
+    pub fn media(&self) -> Option<&str> {
+        match &self.content {
+            Content::Media(h) => Some(h),
+            Content::Note(_) => None,
+        }
+    }
+    pub fn cropped(&self) -> bool {
+        self.crop != FULL_CROP
+    }
+}
+
+pub fn rotate(v: Vec2, degrees: f32) -> Vec2 {
+    if degrees == 0.0 {
+        return v;
+    }
+    let (s, c) = degrees.to_radians().sin_cos();
+    vec2(v.x * c - v.y * s, v.x * s + v.y * c)
+}
+
+/// Size on the board for something that is `w` x `h` pixels.
+pub fn import_scale(w: f32, h: f32) -> f32 {
+    (IMPORT_HEIGHT / h.max(1.0)).min(IMPORT_MAX_WIDTH / w.max(1.0))
+}
+
+pub type Items = Arc<Vec<Arc<Item>>>;
+
+#[derive(Clone)]
+struct Step {
+    items: Items,
+    selection: HashSet<ItemId>,
+}
+
+/// Items in drawing order (last = in front), selection and the one undo history.
+#[derive(Default)]
+pub struct Board {
+    items: Items,
+    pub selection: HashSet<ItemId>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    next_id: ItemId,
+    /// Goes up on every change, so others can see that something happened.
+    pub revision: u64,
+    /// State before a drag, a typed value or anything else that is still going on.
+    pending: Option<Step>,
+}
+
+impl Board {
+    pub fn new(items: Vec<Item>) -> Self {
+        let next_id = items.iter().map(|i| i.id.max(i.group)).max().unwrap_or(0) + 1;
+        Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), next_id, ..Default::default() }
+    }
+    pub fn items(&self) -> &[Arc<Item>] {
+        &self.items
+    }
+    pub fn snapshot(&self) -> Items {
+        self.items.clone()
+    }
+    pub fn new_id(&mut self) -> ItemId {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+    pub fn get(&self, id: ItemId) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id).map(|i| &**i)
+    }
+    pub fn selected(&self) -> impl Iterator<Item = &Arc<Item>> {
+        self.items.iter().filter(|i| self.selection.contains(&i.id))
+    }
+    pub fn is_selected(&self, id: ItemId) -> bool {
+        self.selection.contains(&id)
+    }
+
+    fn step(&self) -> Step {
+        Step { items: self.items.clone(), selection: self.selection.clone() }
+    }
+    /// Start something that changes many times but is one undo step.
+    pub fn begin(&mut self) {
+        if self.pending.is_none() {
+            self.pending = Some(self.step());
+        }
+    }
+    pub fn commit(&mut self) {
+        if let Some(before) = self.pending.take()
+            && before.items != self.items
+        {
+            self.push(before);
+        }
+    }
+    pub fn cancel(&mut self) {
+        if let Some(before) = self.pending.take() {
+            self.items = before.items;
+            self.selection = before.selection;
+            self.revision += 1;
+        }
+    }
+    fn push(&mut self, before: Step) {
+        self.undo.push(before);
+        if self.undo.len() > HISTORY_LIMIT {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+    /// Change the items. Inside `begin`..`commit` it joins that step, otherwise it is a step of its own.
+    pub fn edit(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>)) {
+        let before = self.pending.is_none().then(|| self.step());
+        change(Arc::make_mut(&mut self.items));
+        self.revision += 1;
+        if let Some(before) = before
+            && before.items != self.items
+        {
+            self.push(before);
+        }
+    }
+    /// Change every item whose id is in `ids`.
+    pub fn edit_items(&mut self, ids: &HashSet<ItemId>, mut change: impl FnMut(&mut Item)) {
+        self.edit(|items| {
+            for item in items.iter_mut().filter(|i| ids.contains(&i.id)) {
+                change(Arc::make_mut(item));
+            }
+        });
+    }
+    pub fn edit_selected(&mut self, change: impl FnMut(&mut Item)) {
+        let ids = self.selection.clone();
+        self.edit_items(&ids, change);
+    }
+    pub fn undo(&mut self) -> bool {
+        self.cancel();
+        let Some(step) = self.undo.pop() else { return false };
+        let now = self.step();
+        self.redo.push(now);
+        self.restore(step);
+        true
+    }
+    pub fn redo(&mut self) -> bool {
+        self.cancel();
+        let Some(step) = self.redo.pop() else { return false };
+        let now = self.step();
+        self.undo.push(now);
+        self.restore(step);
+        true
+    }
+    fn restore(&mut self, step: Step) {
+        self.items = step.items;
+        self.selection = step.selection;
+        self.revision += 1;
+    }
+
+    pub fn add(&mut self, new: Vec<Item>) {
+        self.selection = new.iter().map(|i| i.id).collect();
+        self.edit(|items| items.extend(new.into_iter().map(Arc::new)));
+    }
+    pub fn delete_selected(&mut self) {
+        let gone = self.selection.clone();
+        self.edit(|items| items.retain(|i| !gone.contains(&i.id)));
+        self.selection.clear();
+    }
+    /// The copies are selected and lie in front.
+    pub fn duplicate_selected(&mut self) {
+        let copies: Vec<Item> = self.selected().map(|i| (**i).clone()).collect();
+        let copies = self.with_new_ids(copies);
+        self.add(copies);
+    }
+    pub fn with_new_ids(&mut self, mut items: Vec<Item>) -> Vec<Item> {
+        let mut groups = std::collections::HashMap::new();
+        for item in &mut items {
+            item.id = self.new_id();
+            if item.group != 0 {
+                item.group = *groups.entry(item.group).or_insert_with(|| {
+                    self.next_id += 1;
+                    self.next_id - 1
+                });
+            }
+        }
+        items
+    }
+    pub fn reorder_selected(&mut self, to_front: bool) {
+        let ids = self.selection.clone();
+        self.edit(|items| {
+            let (picked, rest): (Vec<_>, Vec<_>) = items.drain(..).partition(|i| ids.contains(&i.id));
+            let (a, b) = if to_front { (rest, picked) } else { (picked, rest) };
+            items.extend(a);
+            items.extend(b);
+        });
+    }
+    pub fn group_selected(&mut self, on: bool) {
+        let group = if on { self.new_id() } else { 0 };
+        self.edit_selected(|i| i.group = group);
+    }
+
+    /// The item and everything grouped with it.
+    pub fn with_group(&self, id: ItemId) -> Vec<ItemId> {
+        match self.get(id).map(|i| i.group) {
+            Some(g) if g != 0 => self.items.iter().filter(|i| i.group == g).map(|i| i.id).collect(),
+            Some(_) => vec![id],
+            None => vec![],
+        }
+    }
+    pub fn select(&mut self, id: Option<ItemId>, toggle: bool) {
+        let ids = id.map(|i| self.with_group(i)).unwrap_or_default();
+        if toggle {
+            let remove = ids.iter().all(|i| self.selection.contains(i));
+            for i in ids {
+                if remove {
+                    self.selection.remove(&i);
+                } else {
+                    self.selection.insert(i);
+                }
+            }
+        } else {
+            self.selection = ids.into_iter().collect();
+        }
+    }
+
+    pub fn bounds(&self) -> Option<Rect> {
+        union(self.items.iter().map(|i| i.bounds()))
+    }
+    pub fn selection_bounds(&self) -> Option<Rect> {
+        union(self.selected().map(|i| i.bounds()))
+    }
+
+    /// Lay the selected items (or all) out in tidy rows of equal height, around where they are now.
+    pub fn arrange(&mut self) {
+        let ids: Vec<ItemId> = if self.selection.len() > 1 { self.selected().map(|i| i.id).collect() } else { self.items.iter().map(|i| i.id).collect() };
+        let Some(area) = union(self.items.iter().filter(|i| ids.contains(&i.id)).map(|i| i.bounds())) else { return };
+        let mut heights: Vec<f32> = self.items.iter().filter(|i| ids.contains(&i.id)).map(|i| i.bounds().height()).collect();
+        heights.sort_by(f32::total_cmp);
+        let row = heights[heights.len() / 2].max(1.0);
+        // reading order as it lies now, so the result is recognisable
+        let mut order: Vec<Item> = self.items.iter().filter(|i| ids.contains(&i.id)).map(|i| (**i).clone()).collect();
+        order.sort_by(|a, b| ((a.y / row).round(), a.x).partial_cmp(&((b.y / row).round(), b.x)).unwrap_or(std::cmp::Ordering::Equal));
+        for i in &mut order {
+            let k = row / i.bounds().height().max(1e-3);
+            i.sx *= k;
+            i.sy *= k;
+        }
+        layout_rows(&mut order, area.center());
+        let set: HashSet<ItemId> = ids.into_iter().collect();
+        self.edit_items(&set, |i| {
+            if let Some(new) = order.iter().find(|o| o.id == i.id) {
+                *i = new.clone();
+            }
+        });
+    }
+}
+
+pub fn union(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
+    rects.reduce(|a, b| a.union(b))
+}
+
+/// Place items in rows that together are about as wide as a screen, centred on `centre`.
+pub fn layout_rows(items: &mut [Item], centre: Pos2) {
+    if items.is_empty() {
+        return;
+    }
+    let area: f32 = items.iter().map(|i| (i.bounds().width() + GAP) * (i.bounds().height() + GAP)).sum();
+    let widest = items.iter().map(|i| i.bounds().width()).fold(0.0, f32::max);
+    let limit = (area * 1.6).sqrt().max(widest);
+    let (mut x, mut y, mut row_h) = (0.0f32, 0.0f32, 0.0f32);
+    for item in items.iter_mut() {
+        let size = item.bounds().size();
+        if x > 0.0 && x + size.x > limit {
+            x = 0.0;
+            y += row_h + GAP;
+            row_h = 0.0;
+        }
+        item.set_centre(pos2(x + size.x / 2.0, y + size.y / 2.0));
+        x += size.x + GAP;
+        row_h = row_h.max(size.y);
+    }
+    if let Some(b) = union(items.iter().map(|i| i.bounds())) {
+        let d = centre - b.center();
+        for item in items {
+            item.set_centre(item.centre() + d);
+        }
+    }
+}
+
+#[cfg(test)]
+pub fn test_item(id: ItemId, x: f32, y: f32) -> Item {
+    Item { id, content: Content::Note(String::new()), name: String::new(), x, y, w: 100.0, h: 50.0, sx: 1.0, sy: 1.0, rot: 0.0, crop: FULL_CROP, group: 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_shrink_when_the_outermost_item_is_deleted() {
+        let mut b = Board::new(vec![test_item(1, 0.0, 0.0), test_item(2, 5000.0, 0.0)]);
+        assert!(b.bounds().unwrap().width() > 5000.0);
+        b.select(Some(2), false);
+        b.delete_selected();
+        assert_eq!(b.bounds().unwrap().width(), 100.0);
+        assert!(b.undo());
+        assert!(b.bounds().unwrap().width() > 5000.0);
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step_and_can_be_cancelled() {
+        let mut b = Board::new(vec![test_item(1, 0.0, 0.0)]);
+        b.select(Some(1), false);
+        b.begin();
+        for _ in 0..10 {
+            b.edit_selected(|i| i.x += 1.0);
+        }
+        b.commit();
+        assert_eq!(b.get(1).unwrap().x, 10.0);
+        b.begin();
+        b.edit_selected(|i| i.x += 1.0);
+        b.cancel();
+        assert_eq!(b.get(1).unwrap().x, 10.0);
+        b.undo();
+        assert_eq!(b.get(1).unwrap().x, 0.0);
+        assert!(!b.undo());
+        b.redo();
+        assert_eq!(b.get(1).unwrap().x, 10.0);
+    }
+
+    #[test]
+    fn arranged_items_do_not_overlap() {
+        let mut b = Board::new((1..40).map(|n| test_item(n, (n % 3) as f32 * 7.0, 0.0)).collect());
+        b.arrange();
+        for a in b.items() {
+            for c in b.items().iter().filter(|c| c.id != a.id) {
+                assert!(!a.bounds().shrink(0.5).intersects(c.bounds()));
+            }
+        }
+    }
+
+    #[test]
+    fn copies_of_a_group_are_a_group_of_their_own() {
+        let mut b = Board::new(vec![test_item(1, 0.0, 0.0), test_item(2, 200.0, 0.0)]);
+        b.selection = [1, 2].into();
+        b.group_selected(true);
+        b.duplicate_selected();
+        let copy = *b.selection.iter().next().unwrap();
+        assert_eq!(b.with_group(copy).len(), 2);
+        assert_eq!(b.with_group(1).len(), 2);
+    }
+}

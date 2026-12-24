@@ -1,0 +1,55 @@
+[package]
+name = "reference"
+version = "0.1.0"
+edition = "2024"
+description = "A fast reference board for images, GIFs, video and vector files"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "x11", "persistence"] }
+egui = { version = "0.38", default-features = false }
+egui-wgpu = { version = "0.38", default-features = false }
+bytemuck = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.40", features = ["bundled"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff", "tga", "ico", "hdr", "exr", "qoi", "pnm", "dds"] }
+fast_image_resize = "5"
+resvg = "0.47"
+svg2pdf = "0.13"
+hayro = "0.5"
+rfd = "0.17"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+crossbeam-channel = "0.5"
+blake3 = { version = "1", features = ["pure"] }
+base64 = "0.22"
+log = "0.4"
+raw-window-handle = "0.6"
+dirs = "6"
+moxcms = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole",
+  "Win32_System_Registry", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62"
+
+[target.'cfg(not(windows))'.dependencies]
+arboard = "3"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+panic = "unwind"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

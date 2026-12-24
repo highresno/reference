@@ -1,0 +1,116 @@
+// no console window behind the app
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod bench;
+mod board;
+mod camera;
+mod canvas;
+mod chrome;
+mod export;
+mod gpu;
+mod import;
+mod keymap;
+mod media;
+mod paths;
+mod platform;
+mod player;
+mod store;
+mod theme;
+mod transform;
+
+use eframe::egui_wgpu::wgpu;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+struct FileLog(Mutex<std::fs::File>);
+impl log::Log for FileLog {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        m.level() <= if m.target().starts_with("reference") { log::Level::Info } else { log::Level::Warn }
+    }
+    fn log(&self, r: &log::Record<'_>) {
+        if self.enabled(r.metadata()) {
+            let line = format!("{} {}: {}\n", r.level(), r.target(), r.args());
+            eprint!("{line}");
+            if let Ok(mut f) = self.0.lock() {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn main() -> eframe::Result {
+    if let Ok(f) = std::fs::File::create(paths::data().join("log.txt")) {
+        let _ = log::set_boxed_logger(Box::new(FileLog(Mutex::new(f))));
+        log::set_max_level(log::LevelFilter::Info);
+    }
+    std::panic::set_hook(Box::new(|p| log::error!("{p}\n{}", std::backtrace::Backtrace::force_capture())));
+
+    let mut open: Vec<PathBuf> = Vec::new();
+    let mut bench = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(a) = args.next() {
+        match a.to_str() {
+            Some("--check") => bench = args.next().map(|p| bench::Bench::new(p.into())),
+            Some("--associate") => {
+                if let Err(e) = platform::associate() {
+                    log::error!("{e}");
+                }
+                return Ok(());
+            }
+            _ => open.push(PathBuf::from(&a).canonicalize().map_or_else(|_| PathBuf::from(&a), without_prefix)),
+        }
+    }
+
+    let prefs = app::Prefs::load();
+    let checking = bench.is_some();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Reference")
+        .with_app_id("reference")
+        .with_decorations(false)
+        .with_inner_size([960.0, 640.0])
+        .with_min_inner_size([160.0, 120.0])
+        .with_icon(icon());
+    if prefs.on_top && !checking {
+        viewport = viewport.with_always_on_top();
+    }
+    let mut options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        persist_window: !checking,
+        persistence_path: Some(paths::data().join("window.ron")),
+        clipboard_shortcuts: false,
+        dithering: false,
+        ..Default::default()
+    };
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.power_preference = wgpu::PowerPreference::HighPerformance;
+        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            // the driver path every Windows machine has, and the one that is tested
+            setup.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+        }
+        setup.device_descriptor = std::sync::Arc::new(|adapter| wgpu::DeviceDescriptor {
+            label: Some("reference"),
+            required_limits: wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.min(16384), ..wgpu::Limits::default() },
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        });
+    }
+    eframe::run_native("reference", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, bench)?))))
+}
+
+/// `\\?\C:\x` is right but no program shows it, and some can't open it.
+fn without_prefix(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(s) if !s.starts_with("UNC") => s.into(),
+        Some(s) => format!(r"\\{}", &s[4..]).into(),
+        None => p,
+    }
+}
+
+fn icon() -> egui::IconData {
+    let i = image::load_from_memory(include_bytes!("../assets/icon.png")).map(|i| i.into_rgba8()).unwrap_or_default();
+    egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() }
+}

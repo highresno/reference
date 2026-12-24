@@ -1,0 +1,51 @@
+name: Windows
+on:
+  push:
+    branches: [experimental, main]
+  workflow_dispatch:
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      REFERENCE_CHANNEL: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          curl.exe -sSL --fail --retry 3 -o ff.zip https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip
+          Expand-Archive ff.zip ff
+          New-Item -ItemType Directory package | Out-Null
+          Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Copy-Item -Destination package
+          Get-ChildItem ff -Recurse -Filter LICENSE.txt | Select-Object -First 1 | Copy-Item -Destination package/ffmpeg-LICENSE.txt
+          Copy-Item target/release/reference.exe package
+          Copy-Item ATTRIBUTION.md package
+      - name: Test media
+        shell: pwsh
+        run: |
+          pip install --quiet pillow
+          python tools/test_media.py media package/ffmpeg.exe
+      - name: Use the app
+        shell: powershell
+        run: ./tools/windows-test.ps1 -App "$PWD\package\reference.exe" -Media "$PWD\media" -Out "$PWD\result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result
+          path: |
+            result/**/*.png
+            result/**/*.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Reference
+          path: package

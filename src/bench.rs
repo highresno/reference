@@ -1,0 +1,236 @@
+//! `--check <folder>`: drive the app by itself, measure, take pictures and quit. For tests on machines without a person.
+
+use crate::app::App;
+use crate::board::MediaKind;
+use crate::camera::View;
+use crate::keymap::Action;
+use crate::platform::{self, Incoming};
+use egui::{Rect, ViewportCommand};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+pub struct Bench {
+    out: PathBuf,
+    step: usize,
+    since: Instant,
+    started: Instant,
+    gaps: Vec<f32>,
+    last: Instant,
+    report: Vec<String>,
+    pictures: Arc<AtomicUsize>,
+    asked: usize,
+    failed: bool,
+}
+
+impl Bench {
+    pub fn new(out: PathBuf) -> Self {
+        let now = Instant::now();
+        let _ = std::fs::create_dir_all(&out);
+        Self { out, step: 0, since: now, started: now, gaps: vec![], last: now, report: vec![], pictures: Arc::default(), asked: 0, failed: false }
+    }
+    fn next(&mut self) {
+        self.step += 1;
+        self.since = Instant::now();
+        self.gaps.clear();
+    }
+    fn say(&mut self, text: String) {
+        println!("{text}");
+        self.report.push(text);
+        let _ = std::fs::write(self.out.join("report.txt"), self.report.join("\n"));
+    }
+    fn expect(&mut self, ok: bool, what: &str) {
+        self.failed |= !ok;
+        self.say(format!("{}  {what}", if ok { "ok    " } else { "FAILED" }));
+    }
+    fn picture(&mut self, ctx: &egui::Context, name: &str) {
+        let (to, done) = (self.out.join(format!("{name}.png")), self.pictures.clone());
+        self.asked += 1;
+        ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |i| {
+            let _ = image::save_buffer(&to, i.as_raw(), i.resolution()[0] as u32, i.resolution()[1] as u32, image::ExtendedColorType::Rgba8);
+            done.fetch_add(1, Ordering::Relaxed);
+        })));
+    }
+    fn gaps(&mut self) -> String {
+        self.gaps.sort_by(f32::total_cmp);
+        let g = &self.gaps;
+        let at = |q: f32| g.get(((g.len().max(1) - 1) as f32 * q) as usize).copied().unwrap_or(0.0);
+        format!("{} frames, middle {:.1} ms, 99% under {:.1} ms, worst {:.1} ms", g.len(), at(0.5), at(0.99), at(1.0))
+    }
+}
+
+impl App {
+    pub fn run_bench(&mut self, area: Rect) {
+        let Some(mut b) = self.bench.take() else { return };
+        self.ctx.request_repaint();
+        let now = Instant::now();
+        b.gaps.push((now - b.last).as_secs_f32() * 1000.0);
+        b.last = now;
+        let t = b.since.elapsed().as_secs_f32();
+        let idle = self.imports.is_empty() && self.doc.pictures.stats().waiting == 0;
+        if b.started.elapsed().as_secs() > 240 {
+            b.expect(false, &format!("step {} finished in time", b.step));
+            std::process::exit(1);
+        }
+        match b.step {
+            0 if t > 0.5 && self.imports.is_empty() => {
+                let n = self.doc.board.items().len();
+                b.say(format!("{} items on the board after {:.2} s", n, b.started.elapsed().as_secs_f32()));
+                b.expect(n > 0, "files were taken in");
+                b.next();
+            }
+            1 if idle && t > 0.2 => {
+                b.say(format!("every picture drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
+                let kinds = |k: MediaKind| self.doc.store.all_media().iter().filter(|m| m.kind == k).count();
+                b.say(format!(
+                    "images {}, animations {}, videos {}, vector {}, other {}",
+                    kinds(MediaKind::Image),
+                    kinds(MediaKind::Animation),
+                    kinds(MediaKind::Video),
+                    kinds(MediaKind::Vector),
+                    kinds(MediaKind::File)
+                ));
+                b.expect(self.doc.pictures.failed.is_empty(), &format!("every picture could be read {:?}", self.doc.pictures.failed));
+                b.picture(&self.ctx, "1-all");
+                b.next();
+            }
+            2 if t > 1.5 => {
+                b.say(format!("{} playing", self.doc.players.count()));
+                b.next();
+            }
+            // zoom in and out and across for a while
+            3 => {
+                let all = self.doc.board.bounds().unwrap_or(area);
+                let fit = View::fit(area, all);
+                let k = (t * 1.3).sin();
+                self.view.now.zoom = fit.zoom * 6.0f32.powf(0.5 - 0.5 * (t * 1.7).cos());
+                self.view.now.centre = all.center() + all.size() * 0.35 * egui::vec2(k, (t * 0.9).sin());
+                if t > 6.0 {
+                    let g = b.gaps();
+                    let s = self.doc.pictures.stats();
+                    b.say(format!("zoom and pan: {g}"));
+                    b.say(format!("pictures {} in {} MB", s.textures, s.bytes >> 20));
+                    b.picture(&self.ctx, "2-close");
+                    b.next();
+                }
+            }
+            // scale everything at once
+            4 => {
+                if b.gaps.len() < 3 {
+                    self.run(Action::FrameAll, area);
+                    self.run(Action::SelectAll, area);
+                    self.doc.board.begin();
+                }
+                let k = 1.0 + 0.01 * (t * 5.0).sin();
+                self.doc.board.edit_selected(|i| {
+                    i.sx *= k;
+                    i.sy *= k;
+                });
+                if t > 3.0 {
+                    self.doc.board.cancel();
+                    let g = b.gaps();
+                    b.say(format!("scaling everything: {g}"));
+                    b.next();
+                }
+            }
+            5 => {
+                self.doc.board.select(None, false);
+                let before = self.doc.board.bounds();
+                let far = self.doc.board.items().iter().max_by(|a, c| a.x.total_cmp(&c.x)).map(|i| i.id);
+                self.doc.board.select(far, false);
+                self.run(Action::Delete, area);
+                self.run(Action::Undo, area);
+                b.expect(self.doc.board.bounds() == before, "delete and undo");
+                self.doc.board.select(None, false);
+                self.clipboard_check(&mut b);
+                b.next();
+            }
+            6 => {
+                self.prefs.panel = true;
+                let dir = b.out.join("Project");
+                let project = if cfg!(windows) { PathBuf::from(r"C:\Work\Nike") } else { PathBuf::from("/work/Nike") };
+                self.doc.folders = vec![project.join("Refs")];
+                b.expect(self.save_folders().first() == Some(&project), "the project folder is suggested first");
+                let path = dir.join("Board.refboard");
+                let _ = std::fs::remove_file(&path);
+                self.save_to(path);
+                b.next();
+            }
+            7 if !self.doc.unsaved() => {
+                let path = b.out.join("Project").join("Board.refboard");
+                let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                b.expect(size > 0, &format!("saved {} MB in {:.2} s", size >> 20, t));
+                b.picture(&self.ctx, "3-panel");
+                b.next();
+            }
+            8 if t > 0.3 => {
+                let n = self.doc.board.items().len();
+                b.say(format!("reopening {n} items"));
+                b.asked = b.asked * 1000 + n; // carried to the next step
+                b.started = Instant::now();
+                self.open(&b.out.join("Project").join("Board.refboard"));
+                b.next();
+            }
+            9 if idle && t > 0.05 => {
+                let n = b.asked % 1000;
+                b.asked /= 1000;
+                b.expect(self.doc.board.items().len() == n, "the saved board opens with everything on it");
+                b.say(format!("opened and drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
+                self.run(Action::Theme, area);
+                self.chrome.open_menu(area.center());
+                b.next();
+            }
+            10 if t > 0.3 => {
+                b.picture(&self.ctx, "4-light");
+                b.next();
+            }
+            11 if t > 0.3 => {
+                self.run(Action::Theme, area);
+                self.chrome.ask_search();
+                b.next();
+            }
+            12 if t > 0.3 => {
+                b.picture(&self.ctx, "5-search");
+                b.next();
+            }
+            13 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
+                b.say(if b.failed { "RESULT failed".into() } else { "RESULT ok".into() });
+                let code = i32::from(b.failed);
+                self.on_exit_now();
+                std::process::exit(code);
+            }
+            _ => {}
+        }
+        self.bench = Some(b);
+    }
+
+    fn on_exit_now(&mut self) {
+        eframe::App::on_exit(self);
+    }
+
+    /// One of each kind goes to the clipboard and is read back the way another program would.
+    fn clipboard_check(&mut self, b: &mut Bench) {
+        for kind in [MediaKind::Image, MediaKind::Video, MediaKind::Vector] {
+            let Some(item) = self.doc.board.items().iter().find(|i| self.doc.media(i).is_some_and(|m| m.kind == kind && (kind != MediaKind::Vector || m.ext == "svg"))).cloned()
+            else {
+                continue;
+            };
+            let offer = crate::export::offer(&self.doc.store, &[item], false);
+            let written = offer.and_then(|o| platform::clipboard_write(&o).map(|()| o));
+            let Ok(o) = written else {
+                b.expect(false, &format!("{kind:?} on the clipboard: {:?}", written.err()));
+                continue;
+            };
+            let Incoming { files, text, .. } = platform::clipboard_read();
+            if cfg!(windows) {
+                b.expect(files == o.files && !files.is_empty(), &format!("{kind:?} comes back from the clipboard as a file"));
+            }
+            if kind == MediaKind::Vector {
+                // on Windows the script outside looks at every format
+                b.expect(cfg!(windows) || text.is_some_and(|t| t.contains("<svg")), "SVG code is on the clipboard");
+                b.expect(o.pdf.is_some(), "the vector also goes out as PDF");
+            }
+        }
+    }
+}
