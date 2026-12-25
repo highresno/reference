@@ -1,5 +1,5 @@
 //! The media panel: everything on the board in a list along the right side. Its edge is dragged to
-//! make it wider or narrower, and far enough in only a strip is left of it.
+//! make it wider or narrower, and far enough in only a faint line is left of it.
 
 use crate::app::App;
 use crate::board::{ItemId, MediaKind};
@@ -13,9 +13,13 @@ use egui::{
 const HINT: &str = "Search media";
 const NOTHING: &str = "Nothing found";
 
-/// What is left of the panel when it is shut.
-const STRIP: f32 = 12.0;
-/// The outermost part of the strip still resizes the window.
+/// What is left of the panel when it is shut: a faint line on top of the pictures, wider when it lights up.
+const LINE: f32 = 3.0;
+const LINE_LIT: f32 = 5.0;
+const FAINT: f32 = 0.3;
+/// How far from the side of the window the line can be taken hold of.
+const GRIP: f32 = 16.0;
+/// The outermost part of that still resizes the window.
 const WINDOW_PART: f32 = 3.0;
 const NARROWEST: f32 = 132.0;
 /// Dragged in further than this it shuts.
@@ -24,7 +28,7 @@ const SHUTS: f32 = 80.0;
 const FOR_PICTURES: f32 = 240.0;
 /// A thumbnail is at least this wide. More room gives more columns.
 const THUMBNAIL: f32 = 104.0;
-/// The strip lights up when the pointer is this close.
+/// The line lights up when the pointer is this close.
 const NEAR: f32 = 56.0;
 /// How far beside the edge it can still be taken hold of.
 const REACH: f32 = 5.0;
@@ -73,7 +77,7 @@ fn dragged(width: f32, window: f32) -> Option<f32> {
     let most = widest(window);
     (width >= SHUTS.min(most)).then(|| width.clamp(NARROWEST.min(most), most))
 }
-/// How wide a panel that should be open really is. None when only the strip has room.
+/// How wide a panel that should be open really is. None when only the line has room.
 fn open_width(wanted: f32, squeezed: Option<f32>, window: f32) -> Option<f32> {
     let wanted = wanted.max(NARROWEST);
     if fits(wanted, window) { Some(wanted) } else { squeezed.map(|w| w.min(widest(window))) }
@@ -90,12 +94,15 @@ impl App {
     fn panel_width(&self, area: Rect) -> Option<f32> {
         self.prefs.panel.then(|| open_width(self.prefs.panel_width, self.panel.squeezed, area.width())).flatten()
     }
-    /// What the panel takes from the pictures: its width, the strip, or nothing.
+    fn panel_shown(&self) -> bool {
+        !self.clean && !self.doc.board.items().is_empty()
+    }
+    /// What the panel takes from the pictures. The line takes nothing.
     pub fn panel_takes(&self, area: Rect) -> f32 {
-        if self.clean || self.doc.board.items().is_empty() { 0.0 } else { self.panel_width(area).unwrap_or(STRIP) }
+        self.panel_width(area).filter(|_| self.panel_shown()).unwrap_or(0.0)
     }
     pub fn toggle_panel(&mut self, area: Rect) {
-        if self.panel_takes(area) == 0.0 {
+        if !self.panel_shown() {
             return;
         }
         let open = self.panel_width(area).is_some();
@@ -111,7 +118,7 @@ impl App {
     }
 
     pub fn panel_ui(&mut self, area: Rect, t: &'static Tokens) {
-        if self.panel_takes(area) == 0.0 {
+        if !self.panel_shown() {
             self.panel.drag = None;
             return;
         }
@@ -124,11 +131,11 @@ impl App {
         self.panel_edge(area, t);
     }
 
-    /// The edge of the open panel, or the strip: what is dragged, and what a click opens.
+    /// The edge of the open panel, or the line: what is dragged, and what a click opens.
     fn panel_edge(&mut self, area: Rect, t: &'static Tokens) {
         let open = self.panel_width(area);
-        let x = area.max.x - open.unwrap_or(STRIP);
-        let reach = if open.is_some() { Rect::from_x_y_ranges(x - REACH..=x + REACH, area.y_range()) } else { Rect::from_x_y_ranges(x - REACH..=area.max.x, area.y_range()) };
+        let x = area.max.x - open.unwrap_or(0.0);
+        let reach = Rect::from_x_y_ranges(if open.is_some() { x - REACH..=x + REACH } else { x - GRIP..=x }, area.y_range());
         let id = Id::unique("panel edge");
         // above the panel, also after a click in that
         self.ctx.move_to_top(LayerId::new(Order::Middle, id));
@@ -143,12 +150,8 @@ impl App {
                 ui.painter().vline(x, area.y_range(), Stroke::new(1.0, t.border));
                 ui.painter().vline(x, area.y_range(), Stroke::new(3.0, t.accent.gamma_multiply(lit)));
             } else {
-                let strip = Rect::from_min_max(pos2(x, area.min.y), area.max);
-                ui.painter().rect_filled(strip, 0.0, t.raised);
-                ui.painter().rect_filled(strip, 0.0, t.accent.gamma_multiply(0.18 * lit));
-                let colour = |calm: Color32| calm.lerp_to_gamma(t.accent, lit);
-                ui.painter().vline(x + 0.5, area.y_range(), Stroke::new(1.0, colour(t.border_control)));
-                ui.painter().rect_filled(Rect::from_center_size(strip.center(), vec2(3.0, 44.0_f32.min(area.height() * 0.3))), 1.5, colour(t.muted));
+                let line = Rect::from_min_max(pos2(x - egui::lerp(LINE..=LINE_LIT, lit), area.min.y), area.max);
+                ui.painter().rect_filled(line, 0.0, t.muted.gamma_multiply(FAINT).lerp_to_gamma(t.accent, lit));
             }
 
             // the window can still be made larger from its own edge and corners
@@ -336,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn in_a_small_window_only_the_strip_is_left() {
+    fn in_a_small_window_only_the_line_is_left() {
         assert_eq!(open_width(248.0, None, 960.0), Some(248.0));
         assert_eq!(open_width(248.0, None, 400.0), None);
         // unless the user opens it there

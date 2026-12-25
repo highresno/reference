@@ -482,7 +482,7 @@ impl App {
                     let screen = self.ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0)) * 0.9;
                     let want = b.size() * self.view.target().zoom;
                     let k = (screen.x / want.x).min(screen.y / want.y).min(1.0).max(160.0 / want.x).max(120.0 / want.y);
-                    // the media panel, or its strip, goes beside the picture
+                    // the media panel goes beside the picture
                     let beside = self.panel_takes(Rect::from_min_size(area.min, want * k));
                     self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(want * k + vec2(beside, 0.0)));
                     self.fit_to(area, Fitted::Filling(b));

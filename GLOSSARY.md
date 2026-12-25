@@ -12,7 +12,7 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | A frame with a name around items. Its place and size follow from what lies in it. Was "Group", without a frame |
 | Group in a folder / Ungroup | `Action::Group`, `Ungroup` | src/board/folders.rs | Ctrl+G as in Create |
 | Media panel | `Panel`, `Action::Panel` | src/panel.rs | N. Dragged by its edge |
-| Strip | `STRIP` | src/panel.rs | What is left of the media panel when it is shut. Click or drag it to open |
+| Line | `LINE` | src/panel.rs | Was "Strip". What is left of the media panel when it is shut. Click or drag it to open |
 | Solo | `Solo` | src/app.rs | As in Create. New items join it; ending it goes back to the view before |
 | Clean view | `Action::CleanView` | src/app.rs | Only the pictures. Esc ends it |
 | Fit window to selection | `Action::FitWindow` | src/app.rs | |
