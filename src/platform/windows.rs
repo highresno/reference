@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{COLORREF, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM};
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
@@ -16,7 +16,7 @@ use windows::Win32::System::Ole::{
     RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
+use windows::Win32::UI::Shell::{BHID_DataObject, DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED};
 use windows::core::{HSTRING, Ref, Result as WinResult, implement};
 
@@ -212,17 +212,26 @@ fn hdrop(files: &[PathBuf]) -> Vec<u8> {
     out
 }
 
-fn put(cf: u16, bytes: &[u8]) -> Result<(), String> {
-    // SAFETY: a fresh block of the right size is filled, then given to the clipboard, which owns it from then on.
+/// A block of memory other programs can read. Whoever gets it owns it.
+fn global(bytes: &[u8]) -> Result<HGLOBAL, String> {
+    // SAFETY: a fresh block of the right size is filled while it is locked.
     unsafe {
         let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)).map_err(err)?;
         let p = GlobalLock(h);
         if p.is_null() {
             let _ = GlobalFree(Some(h));
-            return Err("No memory for the clipboard".into());
+            return Err("No memory for the copy".into());
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.cast(), bytes.len());
         let _ = GlobalUnlock(h);
+        Ok(h)
+    }
+}
+
+fn put(cf: u16, bytes: &[u8]) -> Result<(), String> {
+    let h = global(bytes)?;
+    // SAFETY: the clipboard owns the block once it has taken it.
+    unsafe {
         if let Err(e) = SetClipboardData(u32::from(cf), Some(HANDLE(h.0))) {
             let _ = GlobalFree(Some(h));
             return Err(err(e));
@@ -376,29 +385,44 @@ impl Desktop {
 
     /// Hand files to the program under the pointer. Comes back when the button is let go. True = taken.
     pub fn drag_out(&self, files: &[PathBuf]) -> Result<bool, String> {
-        let ids: Vec<_> = files.iter().map(|f| pidl(f)).collect();
-        let given: Vec<_> = ids.iter().filter(|p| !p.is_null()).map(|p| *p as *const _).collect();
-        // SAFETY: the id lists live until after the drag; the shell makes the same data object as Explorer does.
-        let result = unsafe {
-            if given.is_empty() {
-                Err("The files could not be found".to_string())
-            } else {
-                SHCreateDataObject::<_, IDataObject>(None, Some(&given), None).map_err(err).map(|data| {
-                    DRAGGING_OUT.store(true, Ordering::Relaxed);
-                    // the shell's own drag, with its picture under the pointer.
-                    // copy only: the program must never move our file away
-                    let r = SHDoDragDrop(self.hwnd, &data, None::<&IDropSource>, DROPEFFECT_COPY);
-                    DRAGGING_OUT.store(false, Ordering::Relaxed);
-                    r.is_ok_and(|e| e != DROPEFFECT_NONE)
-                })
-            }
-        };
-        for p in ids {
-            // SAFETY: from ILCreateFromPathW, freed once; null is allowed.
-            unsafe { ILFree(Some(p)) };
-        }
-        result
+        let data = files_as_data(files)?;
+        DRAGGING_OUT.store(true, Ordering::Relaxed);
+        // the shell's own drag, with its picture under the pointer.
+        // copy only: the program must never move our file away
+        // SAFETY: plain call; the data lives until it comes back.
+        let r = unsafe { SHDoDragDrop(self.hwnd, &data, None::<&IDropSource>, DROPEFFECT_COPY) };
+        DRAGGING_OUT.store(false, Ordering::Relaxed);
+        Ok(r.map_err(err)? != DROPEFFECT_NONE)
     }
+}
+
+/// The files the way Explorer offers them.
+fn files_as_data(files: &[PathBuf]) -> Result<IDataObject, String> {
+    let ids: Vec<_> = files.iter().map(|f| pidl(f)).collect();
+    let given: Vec<_> = ids.iter().filter(|p| !p.is_null()).map(|p| *p as *const _).collect();
+    let data = if given.is_empty() {
+        Err("The files could not be found".to_string())
+    } else {
+        // SAFETY: the id lists live until after the call.
+        unsafe { SHCreateShellItemArrayFromIDLists(&given).and_then(|all| all.BindToHandler::<_, IDataObject>(None, &BHID_DataObject)) }.map_err(err)
+    };
+    for p in ids {
+        // SAFETY: from ILCreateFromPathW, freed once; null is allowed.
+        unsafe { ILFree(Some(p)) };
+    }
+    let data = data?;
+    // files from several folders may come without the list of paths, and that is all most programs read
+    if dropped_paths(&data).len() != files.len() {
+        let h = global(&hdrop(files))?;
+        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+        // SAFETY: the data object owns the block once it has taken it.
+        if let Err(e) = unsafe { data.SetData(&ask(CF_HDROP.0, TYMED_HGLOBAL, -1), &medium, true) } {
+            // SAFETY: it was not taken, so it is still ours.
+            let _ = unsafe { GlobalFree(Some(h)) };
+            return Err(err(e));
+        }
+    }
+    Ok(data)
 }
 
 fn pidl(p: &Path) -> *mut windows::Win32::UI::Shell::Common::ITEMIDLIST {
@@ -443,4 +467,26 @@ pub fn associate() -> Result<(), String> {
     set(id, "Reference board")?;
     set(&format!("{id}\\DefaultIcon"), &format!("\"{}\",0", exe.display()))?;
     set(&format!("{id}\\shell\\open\\command"), &format!("\"{}\" \"%1\"", exe.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_dragged_out_carry_their_paths() {
+        // SAFETY: once for this test's thread.
+        unsafe { OleInitialize(None) }.unwrap();
+        let folder = std::env::temp_dir().join("reference-drag-test");
+        let files = [folder.join("a").join("one.svg"), folder.join("b").join("two.png")];
+        for f in &files {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+        // from one folder, and from two
+        for some in [&files[..1], &files[..]] {
+            let got = dropped_paths(&files_as_data(some).unwrap());
+            assert_eq!(got.iter().map(|p| p.file_name()).collect::<Vec<_>>(), some.iter().map(|p| p.file_name()).collect::<Vec<_>>());
+        }
+    }
 }

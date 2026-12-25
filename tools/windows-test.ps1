@@ -23,11 +23,12 @@ public static class W {
   }
 }
 public class Other : Form {
+  public string Seen = "";
   public List<string> Got = new List<string>(); public List<string> Kinds = new List<string>(); string[] give;
   public Other(string[] files) {
     give = files; Text = "Other program"; StartPosition = FormStartPosition.Manual; Location = new Point(10, 10); Size = new Size(240, 240); TopMost = true; AllowDrop = true;
     MouseDown += (s, e) => { var d = new DataObject(); d.SetData(DataFormats.FileDrop, give); DoDragDrop(d, DragDropEffects.Copy); };
-    DragEnter += (s, e) => { if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
+    DragEnter += (s, e) => { Seen = string.Join(", ", e.Data.GetFormats()) + " / " + e.AllowedEffect; if (e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
     DragDrop += (s, e) => { Got.AddRange((string[])e.Data.GetData(DataFormats.FileDrop)); Kinds.AddRange(e.Data.GetFormats()); };
   }
   public void Run(ThreadStart work) {
@@ -89,6 +90,7 @@ $form = New-Object Other(, [string[]]@($svg))
 $log = Get-Content "$env:REFERENCE_DATA\log.txt" -Raw
 Expect ($log -match 'added 1 items') 'a file dragged in from another program'
 $log -split "`n" | Select-Object -Last 12
+"last thing dragged over the other program: $($form.Seen)"
 "dragged out: $($form.Got -join ', ') as $($form.Kinds -join ', ')"
 Expect ($form.Got.Count -eq 1 -and (Test-Path $form.Got[0]) -and $form.Got[0].EndsWith('.svg') -and ((Get-FileHash $form.Got[0]).Hash -eq (Get-FileHash $svg).Hash)) 'the same SVG file dragged out to another program'
 $p.CloseMainWindow() | Out-Null
