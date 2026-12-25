@@ -367,14 +367,9 @@ impl App {
                 Some(f) => self.toggle_folder(f),
                 None => self.say("Select one folder first"),
             },
-            Arrange => {
-                self.doc.board.arrange();
-                self.focus(area, self.doc.board.selection.len() < 2);
-            }
-            SameHeight => {
-                self.doc.board.same_height();
-                self.focus(area, false);
-            }
+            // the view stays: Focus is for who wants to see it all
+            Arrange => self.doc.board.arrange(),
+            SameHeight => self.doc.board.same_height(),
             Front => self.doc.board.reorder_selected(true),
             Back => self.doc.board.reorder_selected(false),
             Note => {
