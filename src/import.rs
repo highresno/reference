@@ -1,6 +1,6 @@
 //! From "something was dropped or pasted" to media on the board. Runs on its own thread.
 
-use crate::board::{Item, Media, MediaKind};
+use crate::board::{Folder, FolderId, Item, Media, MediaKind};
 use crate::media;
 use crate::platform::Incoming;
 use crate::share::Bundle;
@@ -25,6 +25,9 @@ pub struct Imported {
     pub notices: Vec<String>,
     /// Items copied from another board, with their places.
     pub items: Vec<Item>,
+    pub groups: Vec<Folder>,
+    /// The folder on the board it was dropped on.
+    pub into: Option<FolderId>,
     /// Where on the board, and which job this was.
     pub at: egui::Pos2,
 }
@@ -63,7 +66,7 @@ impl Drop for Over {
 }
 
 fn found(at: egui::Pos2) -> Imported {
-    Imported { media: vec![], note: None, board: None, folders: vec![], errors: vec![], notices: vec![], items: vec![], at }
+    Imported { media: vec![], note: None, board: None, folders: vec![], errors: vec![], notices: vec![], items: vec![], groups: vec![], into: None, at }
 }
 
 pub fn start(store: &Store, incoming: Incoming, at: egui::Pos2, finished: impl FnOnce(Imported) + Send + 'static) -> Arc<Progress> {
@@ -102,6 +105,7 @@ pub fn bring(store: &Store, bundle: Bundle, at: egui::Pos2, finished: impl FnOnc
             progress.done.fetch_add(1, Ordering::Relaxed);
         }
         out.items = bundle.items;
+        out.groups = bundle.folders;
         out.items.retain(|i| i.media().is_none_or(|h| store.media(h).is_some()));
         out
     })

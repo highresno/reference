@@ -121,6 +121,9 @@ pub mod icon {
     pub const FILE: char = '\u{e0c0}';
     pub const OPACITY: char = '\u{e59c}';
     pub const SOLO: char = '\u{e29e}';
+    pub const FOLDER: char = '\u{e0d7}';
+    pub const DOWN: char = '\u{e06d}';
+    pub const RIGHT: char = '\u{e06f}';
     pub const PLAY: char = '\u{e13c}';
 }
 

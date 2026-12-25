@@ -12,6 +12,9 @@ pub const IMPORT_MAX_WIDTH: f32 = 1024.0;
 pub const GAP: f32 = 16.0;
 const HISTORY_LIMIT: usize = 300;
 
+mod folders;
+pub use folders::{Folder, FolderId, Folders, Frame, Unit};
+
 pub type ItemId = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,8 +80,9 @@ pub struct Item {
     pub rot: f32,
     /// Visible part, 0..1: left, top, right, bottom.
     pub crop: [f32; 4],
+    /// The folder it lies in, 0 = none.
     #[serde(default)]
-    pub group: u64,
+    pub group: FolderId,
 }
 
 pub const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -137,6 +141,7 @@ pub type Items = Arc<Vec<Arc<Item>>>;
 #[derive(Clone)]
 struct Step {
     items: Items,
+    folders: Folders,
     selection: HashSet<ItemId>,
 }
 
@@ -144,6 +149,7 @@ struct Step {
 #[derive(Default)]
 pub struct Board {
     items: Items,
+    folders: Folders,
     pub selection: HashSet<ItemId>,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -152,12 +158,32 @@ pub struct Board {
     pub revision: u64,
     /// State before a drag, a typed value or anything else that is still going on.
     pending: Option<Step>,
+    layout: folders::Layout,
+    hold: Option<folders::Hold>,
+    /// The folder that was pointed at last.
+    picked: Option<FolderId>,
+    /// In solo there are only items, no folders.
+    unfolded: bool,
 }
 
 impl Board {
+    #[cfg(test)]
     pub fn new(items: Vec<Item>) -> Self {
-        let next_id = items.iter().map(|i| i.id.max(i.group)).max().unwrap_or(0) + 1;
-        Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), next_id, ..Default::default() }
+        Self::load(items, vec![])
+    }
+    pub fn load(items: Vec<Item>, mut folders: Vec<Folder>) -> Self {
+        folders::name_the_nameless(&items, &mut folders);
+        let next_id = items.iter().map(|i| i.id.max(i.group)).chain(folders.iter().map(|f| f.id)).max().unwrap_or(0) + 1;
+        let mut b = Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), folders: Arc::new(folders), next_id, ..Default::default() };
+        folders::tidy(&mut b.items, &mut b.folders);
+        b.refresh();
+        b
+    }
+    pub fn unfold(&mut self, on: bool) {
+        if self.unfolded != on {
+            self.unfolded = on;
+            self.refresh();
+        }
     }
     pub fn items(&self) -> &[Arc<Item>] {
         &self.items
@@ -180,7 +206,7 @@ impl Board {
     }
 
     fn step(&self) -> Step {
-        Step { items: self.items.clone(), selection: self.selection.clone() }
+        Step { items: self.items.clone(), folders: self.folders.clone(), selection: self.selection.clone() }
     }
     /// Start something that changes many times but is one undo step.
     pub fn begin(&mut self) {
@@ -194,16 +220,17 @@ impl Board {
     }
     pub fn commit(&mut self) {
         if let Some(before) = self.pending.take()
-            && before.items != self.items
+            && self.differs(&before)
         {
             self.push(before);
         }
     }
+    fn differs(&self, from: &Step) -> bool {
+        from.items != self.items || from.folders != self.folders
+    }
     pub fn cancel(&mut self) {
         if let Some(before) = self.pending.take() {
-            self.items = before.items;
-            self.selection = before.selection;
-            self.revision += 1;
+            self.restore(before);
         }
     }
     fn push(&mut self, before: Step) {
@@ -215,10 +242,13 @@ impl Board {
     }
     /// Change the items. Inside `begin`..`commit` it joins that step, otherwise it is a step of its own.
     pub fn edit(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>)) {
+        self.change(|items, _| change(items));
+    }
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>, &mut Vec<Folder>)) {
         let before = self.pending.is_none().then(|| self.step());
-        self.edit_now(change);
+        self.change_now(change);
         if let Some(before) = before
-            && before.items != self.items
+            && self.differs(&before)
         {
             self.push(before);
         }
@@ -253,30 +283,42 @@ impl Board {
     }
     fn restore(&mut self, step: Step) {
         self.items = step.items;
+        self.folders = step.folders;
+        self.hold = None;
+        self.refresh();
         self.selection = step.selection;
         self.revision += 1;
     }
 
-    pub fn add(&mut self, new: Vec<Item>) {
+    pub fn add(&mut self, new: Vec<Item>, new_folders: Vec<Folder>) {
         self.selection = new.iter().map(|i| i.id).collect();
-        self.edit(|items| items.extend(new.into_iter().map(Arc::new)));
+        self.change(|items, folders| {
+            items.extend(new.into_iter().map(Arc::new));
+            folders.extend(new_folders);
+        });
     }
     /// Something that came by itself. If the user is in the middle of something, it is a step before that,
     /// so giving up the move does not take it away.
-    pub fn arrive(&mut self, new: Vec<Item>) {
+    pub fn arrive(&mut self, new: Vec<Item>, new_folders: Vec<Folder>) {
         let Some(before) = self.pending.take() else {
-            self.add(new);
+            self.add(new, new_folders);
             return;
         };
         let new: Vec<Arc<Item>> = new.into_iter().map(Arc::new).collect();
         let mut after = before.clone();
         Arc::make_mut(&mut after.items).extend(new.iter().cloned());
+        Arc::make_mut(&mut after.folders).extend(new_folders.iter().cloned());
         self.push(before);
-        self.edit_now(|items| items.extend(new));
+        self.change_now(|items, folders| {
+            items.extend(new);
+            folders.extend(new_folders);
+        });
         self.pending = Some(after);
     }
-    fn edit_now(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>)) {
-        change(Arc::make_mut(&mut self.items));
+    fn change_now(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>, &mut Vec<Folder>)) {
+        change(Arc::make_mut(&mut self.items), Arc::make_mut(&mut self.folders));
+        folders::tidy(&mut self.items, &mut self.folders);
+        self.refresh();
         self.revision += 1;
     }
     pub fn delete_selected(&mut self) {
@@ -287,21 +329,8 @@ impl Board {
     /// The copies are selected and lie in front.
     pub fn duplicate_selected(&mut self) {
         let copies: Vec<Item> = self.selected().map(|i| (**i).clone()).collect();
-        let copies = self.with_new_ids(copies);
-        self.add(copies);
-    }
-    pub fn with_new_ids(&mut self, mut items: Vec<Item>) -> Vec<Item> {
-        let mut groups = std::collections::HashMap::new();
-        for item in &mut items {
-            item.id = self.new_id();
-            if item.group != 0 {
-                item.group = *groups.entry(item.group).or_insert_with(|| {
-                    self.next_id += 1;
-                    self.next_id - 1
-                });
-            }
-        }
-        items
+        let (copies, folders) = self.renumber(copies, self.selected_folders(), true);
+        self.add(copies, folders);
     }
     pub fn reorder_selected(&mut self, to_front: bool) {
         let ids = self.selection.clone();
@@ -312,21 +341,9 @@ impl Board {
             items.extend(b);
         });
     }
-    pub fn group_selected(&mut self, on: bool) {
-        let group = if on { self.new_id() } else { 0 };
-        self.edit_selected(|i| i.group = group);
-    }
-
-    /// The item and everything grouped with it.
-    pub fn with_group(&self, id: ItemId) -> Vec<ItemId> {
-        match self.get(id).map(|i| i.group) {
-            Some(g) if g != 0 => self.items.iter().filter(|i| i.group == g).map(|i| i.id).collect(),
-            Some(_) => vec![id],
-            None => vec![],
-        }
-    }
     pub fn select(&mut self, id: Option<ItemId>, toggle: bool) {
-        let ids = id.map(|i| self.with_group(i)).unwrap_or_default();
+        let ids: Vec<ItemId> = id.into_iter().collect();
+        self.picked = None;
         if toggle {
             let remove = ids.iter().all(|i| self.selection.contains(i));
             for i in ids {
@@ -341,31 +358,28 @@ impl Board {
         }
     }
 
+    /// What is seen of everything, with folders and their frames.
     pub fn bounds(&self) -> Option<Rect> {
-        union(self.items.iter().map(|i| i.bounds()))
+        union(self.children(0).into_iter().filter_map(|u| self.place_of(u)))
     }
     pub fn selection_bounds(&self) -> Option<Rect> {
-        union(self.selected().map(|i| i.bounds()))
+        union(self.selected_units().into_iter().filter_map(|u| self.place_of(u)))
     }
 
     /// Row by row, left to right, as it lies now.
     pub fn reading_order(&self, which: impl Fn(&Item) -> bool) -> Vec<Item> {
-        let mut order: Vec<Item> = self.items.iter().filter(|i| which(i)).map(|i| (**i).clone()).collect();
-        let row = middle_height(&order);
-        order.sort_by(|a, b| (a.y / row).round().total_cmp(&(b.y / row).round()).then(a.x.total_cmp(&b.x)));
-        order
+        in_rows(self.items.iter().filter(|i| which(i)).map(|i| (**i).clone()).collect())
     }
 
     /// Lay the selected items (or all) out in tidy rows around where they are now. Notes stay where they
     /// were written, unless they are selected too.
     pub fn arrange(&mut self) {
-        let chosen = self.selection.len() > 1;
-        let order = self.reading_order(|i| if chosen { self.selection.contains(&i.id) } else { i.media().is_some() });
-        self.lay_out(order);
+        self.lay_out(in_rows(self.to_arrange()));
     }
     /// The selected media as tall as the middle one of them.
     pub fn same_height(&mut self) {
-        let mut order = self.reading_order(|i| self.selection.contains(&i.id) && i.media().is_some());
+        let notes: HashSet<ItemId> = self.items.iter().filter(|i| i.media().is_none()).map(|i| i.id).collect();
+        let mut order = in_rows(self.to_arrange().into_iter().filter(|i| !notes.contains(&i.id)).collect());
         let row = middle_height(&order);
         for i in &mut order {
             let k = row / i.bounds().height().max(1e-3);
@@ -375,15 +389,25 @@ impl Board {
         self.lay_out(order);
     }
     fn lay_out(&mut self, mut order: Vec<Item>) {
-        let set: HashSet<ItemId> = order.iter().map(|i| i.id).collect();
-        let Some(area) = union(self.items.iter().filter(|i| set.contains(&i.id)).map(|i| i.bounds())) else { return };
+        // sizes may have changed on the way here: it stays around the middle of where everything was
+        let Some(area) = union(order.iter().filter_map(|i| self.place_of(if self.folder(i.id).is_some() { Unit::Folder(i.id) } else { Unit::Item(i.id) }))) else { return };
         layout_rows(&mut order, area.center());
-        self.edit_items(&set, |i| {
-            if let Some(new) = order.iter().find(|o| o.id == i.id) {
-                *i = new.clone();
+        let new = self.follow(order);
+        self.edit(|items| {
+            for i in items.iter_mut() {
+                if let Some(n) = new.get(&i.id) {
+                    *i = Arc::new(n.clone());
+                }
             }
         });
     }
+}
+
+/// Row by row, left to right.
+fn in_rows(mut order: Vec<Item>) -> Vec<Item> {
+    let row = middle_height(&order);
+    order.sort_by(|a, b| (a.y / row).round().total_cmp(&(b.y / row).round()).then(a.x.total_cmp(&b.x)));
+    order
 }
 
 fn middle_height(items: &[Item]) -> f32 {
@@ -471,7 +495,7 @@ mod tests {
         b.select(Some(1), false);
         b.begin();
         b.edit_selected(|i| i.x = 50.0);
-        b.arrive(vec![test_item(2, 300.0, 0.0)]);
+        b.arrive(vec![test_item(2, 300.0, 0.0)], vec![]);
         b.edit_selected(|i| i.x = 70.0);
         b.cancel();
         assert_eq!((b.items().len(), b.get(1).unwrap().x), (2, 0.0));
@@ -504,16 +528,5 @@ mod tests {
                 assert!(!a.bounds().shrink(0.5).intersects(c.bounds()));
             }
         }
-    }
-
-    #[test]
-    fn copies_of_a_group_are_a_group_of_their_own() {
-        let mut b = Board::new(vec![test_item(1, 0.0, 0.0), test_item(2, 200.0, 0.0)]);
-        b.selection = [1, 2].into();
-        b.group_selected(true);
-        b.duplicate_selected();
-        let copy = *b.selection.iter().next().unwrap();
-        assert_eq!(b.with_group(copy).len(), 2);
-        assert_eq!(b.with_group(1).len(), 2);
     }
 }

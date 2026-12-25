@@ -9,6 +9,8 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Media | `Media` | src/board.rs | The file behind an item. The same file is stored once, however many items show it |
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
 | Note | `Content::Note` | src/board.rs | Text on the board |
+| Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | A frame with a name around items. Its place and size follow from what lies in it. Was "Group", without a frame |
+| Group in a folder / Ungroup | `Action::Group`, `Ungroup` | src/board/folders.rs | Ctrl+G as in Create |
 | Media panel | `Action::Panel` | src/chrome.rs | N |
 | Solo | `Solo` | src/app.rs | As in Create. New items join it; ending it goes back to the view before |
 | Clean view | `Action::CleanView` | src/app.rs | Only the pictures. Esc ends it |

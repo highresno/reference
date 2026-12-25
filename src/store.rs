@@ -4,7 +4,7 @@
 //! one step, because an open database in a synced folder (Dropbox, OneDrive) can be destroyed.
 //! Everything that writes runs on one thread, so a save never holds up the canvas.
 
-use crate::board::{Item, Media};
+use crate::board::{Folder, Item, Media};
 use crate::paths;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -30,6 +30,8 @@ fn err(e: impl std::fmt::Display) -> String {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct BoardState {
     pub items: Vec<Item>,
+    #[serde(default)]
+    pub folders: Vec<Folder>,
     #[serde(default)]
     pub camera: Option<[f32; 3]>,
 }
@@ -677,12 +679,18 @@ mod tests {
         store.put(media("bbbbbbbbbbbbbbbbbbbb", b"gone"), Some(b"gone".to_vec()));
         let mut item = test_item(1, 0.0, 0.0);
         item.content = Content::Media("aaaaaaaaaaaaaaaaaaaa".into());
-        let state = BoardState { items: vec![item], camera: None };
+        let mut item = item;
+        item.group = 9;
+        let folder = Folder { id: 9, name: "Logos".into(), parent: 0, closed: true };
+        let state = BoardState { items: vec![item], folders: vec![folder], camera: None };
         store.save(file.clone(), &state, 1);
         assert_eq!(wait(&store).unwrap(), file);
 
         let (again, read) = Store::open(&file, || {}).unwrap();
-        assert_eq!(read.items, state.items);
+        assert_eq!((&read.items, &read.folders), (&state.items, &state.folders));
+        // from before there were folders
+        let old: BoardState = serde_json::from_str(r#"{"items":[]}"#).unwrap();
+        assert!(old.folders.is_empty());
         assert_eq!(**again.bytes("aaaaaaaaaaaaaaaaaaaa").unwrap(), *b"one");
         assert!(again.media("bbbbbbbbbbbbbbbbbbbb").is_none(), "deleted media do not stay in the file");
         assert_eq!(fs::read(again.file("aaaaaaaaaaaaaaaaaaaa").unwrap()).unwrap(), b"one");

@@ -147,6 +147,11 @@ impl App {
                 b.expect(self.doc.board.bounds() == before, "delete and undo");
                 self.doc.board.select(None, false);
                 self.clipboard_check(&mut b);
+                // stays for the saved board
+                self.doc.board.selection = self.doc.board.items().iter().take(3).map(|i| i.id).collect();
+                self.run(Action::Group, area);
+                let one = self.doc.board.selected_folder();
+                b.expect(one.is_some_and(|f| self.doc.board.members(f).len() == 3), "three items in a folder");
                 b.next();
             }
             6 => {
@@ -179,6 +184,7 @@ impl App {
                 let n = b.asked % 1000;
                 b.asked /= 1000;
                 b.expect(self.doc.board.items().len() == n, "the saved board opens with everything on it");
+                b.expect(self.doc.board.folders().len() == 1, "and with its folder");
                 b.say(format!("opened and drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
                 self.run(Action::Theme, area);
                 self.chrome.open_menu(area.center());
@@ -220,7 +226,7 @@ impl App {
                 continue;
             };
             let pick = crate::export::Pick { media: self.doc.media(&item), item, at: 0.0 };
-            let offer = crate::export::copy(&self.doc.store, &[pick], crate::export::Form::All).map(|c| c.0);
+            let offer = crate::export::copy(&self.doc.store, &[pick], vec![], crate::export::Form::All).map(|c| c.0);
             let written = offer.and_then(|o| platform::clipboard_write(&o).map(|()| o));
             let Ok(o) = written else {
                 b.expect(false, &format!("{kind:?} on the clipboard: {:?}", written.err()));

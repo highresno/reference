@@ -2,7 +2,7 @@
 //! It keeps out of the way: the bar is only there while the pointer is in the window.
 
 use crate::app::App;
-use crate::board::{ItemId, MediaKind};
+use crate::board::{ItemId, MediaKind, Unit};
 use crate::doc::{Doc, Next};
 use crate::keymap::{Action, COMMANDS, Chord, Keymap, command};
 use crate::theme::{self, S1, S2, S3, S4, Tokens, icon};
@@ -30,6 +30,8 @@ mod label {
     pub const CLEAR_KEY: &str = "Clear";
     pub const RESET_KEY: &str = "Reset";
     pub const SWAP_KEYS: &str = "Swap";
+    pub const OPEN_FOLDER: &str = "Open folder";
+    pub const CLOSE_FOLDER: &str = "Close folder";
     pub const MORE: &str = "More";
     pub const BACK: &str = "Back";
     pub const COPYING: &str = "Copying";
@@ -151,16 +153,16 @@ fn row(ui: &mut Ui, t: &Tokens, text: &str, detail: &str, enabled: bool, marked:
     let colour = if enabled { t.text } else { t.muted.gamma_multiply(0.6) };
     let right = ui.painter().layout_no_wrap(detail.into(), theme::mono(theme::TEXT_SM - 1.0), t.muted);
     let inner = rect.shrink2(vec2(S2, 0.0));
-    let left = elide(ui, text, theme::sans(theme::TEXT_MD), colour, inner.width() - right.size().x - if detail.is_empty() { 0.0 } else { S3 });
+    let left = elide(ui.painter(), text, theme::sans(theme::TEXT_MD), colour, inner.width() - right.size().x - if detail.is_empty() { 0.0 } else { S3 });
     ui.painter().galley(pos2(inner.min.x, inner.center().y - left.size().y / 2.0), left, colour);
     ui.painter().galley(pos2(inner.max.x - right.size().x, inner.center().y - right.size().y / 2.0), right, t.muted);
     r
 }
 
-fn elide(ui: &Ui, text: &str, font: egui::FontId, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub fn elide(painter: &egui::Painter, text: &str, font: egui::FontId, colour: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, colour);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(10.0));
-    ui.painter().layout_job(job)
+    painter.layout_job(job)
 }
 
 fn line(ui: &mut Ui, t: &Tokens) {
@@ -281,7 +283,7 @@ impl App {
             let at = Rect::from_min_max(pos2(rect.min.x + S1, inner.min.y), pos2((room.max.x - S2).max(rect.min.x + S1), inner.max.y));
             if at.width() > 40.0 && !self.doc.board.items().is_empty() {
                 let dot = if self.doc.unsaved() { " •" } else { "" };
-                let g = elide(ui, &format!("{name}{dot}"), theme::medium(theme::TEXT_MD), t.text, at.width() - 2.0 * S2);
+                let g = elide(ui.painter(), &format!("{name}{dot}"), theme::medium(theme::TEXT_MD), t.text, at.width() - 2.0 * S2);
                 let hot = Rect::from_min_size(at.min, vec2(g.size().x + 2.0 * S2, at.height()));
                 let r = ui.interact(hot, Id::unique("board name"), Sense::click()).on_hover_text(state);
                 if r.hovered() {
@@ -433,12 +435,15 @@ impl App {
                                 _ => icon::VECTOR,
                             };
                             ui.painter().text(pos2(r.min.x + 7.0, r.max.y - 9.0), Align2::CENTER_CENTER, kind, theme::icon_font(11.0), t.muted);
-                            let g = elide(ui, &item.name, theme::sans(theme::TEXT_SM - 1.0), t.muted, cell - 18.0);
+                            let g = elide(ui.painter(), &item.name, theme::sans(theme::TEXT_SM - 1.0), t.muted, cell - 18.0);
                             ui.painter().galley(pos2(r.min.x + 16.0, r.max.y - 9.0 - g.size().y / 2.0), g, t.muted);
 
                             let held = self.ctx.input(|i| i.modifiers);
                             if response.clicked() {
                                 self.doc.board.select(Some(item.id), held.command);
+                                if !held.command {
+                                    self.doc.board.reveal(item.id);
+                                }
                                 if !held.command {
                                     self.focus(area, false);
                                 }
@@ -572,6 +577,7 @@ impl App {
                         keep = false;
                     }
                     Some(Found::Item(id)) => {
+                        self.doc.board.reveal(id);
                         self.doc.board.select(Some(id), false);
                         self.focus(area, false);
                         keep = false;
@@ -601,7 +607,10 @@ impl App {
                 });
                 if done && !text.trim().is_empty() {
                     let name = text.trim().to_string();
-                    self.doc.board.edit_selected(|i| i.name.clone_from(&name));
+                    match self.doc.board.selected_folder() {
+                        Some(f) => self.doc.board.rename_folder(f, &name),
+                        None => self.doc.board.edit_selected(|i| i.name.clone_from(&name)),
+                    }
                     keep = false;
                 }
                 (r, new)
@@ -701,6 +710,7 @@ impl App {
             &[Search, Keys],
         ];
         let item: &[&[Action]] = &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
+        let folder: &[&[Action]] = &[&[OpenFolder, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
         let selected: Vec<_> = self.doc.board.selected().collect();
@@ -711,12 +721,14 @@ impl App {
             board
         } else if *more {
             rest
+        } else if self.doc.board.selected_folder().is_some() {
+            folder
         } else {
             item
         };
         // what can't matter here is left out
         let fits = |a: &Action| match a {
-            Ungroup => selected.iter().any(|i| i.group != 0),
+            Ungroup => self.doc.board.selected_units().iter().any(|u| matches!(u, Unit::Folder(_))),
             Group | Arrange | SameHeight if !selected.is_empty() => selected.len() > 1,
             CopyOutlines => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| m.ext.starts_with("svg")),
             Relink => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| self.doc.store.missing(&m)),
@@ -737,7 +749,12 @@ impl App {
                 line(ui, t);
             }
             for a in part {
-                if row(ui, t, command(*a).name, &self.keymap.label(*a), true, false).clicked() {
+                let name = match a {
+                    OpenFolder if self.doc.board.selected_folder().and_then(|f| self.doc.board.folder(f)).is_some_and(|f| f.closed) => label::OPEN_FOLDER,
+                    OpenFolder => label::CLOSE_FOLDER,
+                    a => command(*a).name,
+                };
+                if row(ui, t, name, &self.keymap.label(*a), true, false).clicked() {
                     picked = Some(*a);
                 }
             }
@@ -928,6 +945,8 @@ const MOUSE: &[(&str, &str)] = &[
     ("Zoom by dragging", "Ctrl + middle drag"),
     ("Add to selection", "Ctrl + click"),
     ("Focus one item, again to go back", "Double-click"),
+    ("Open or close a folder", "Double-click it"),
+    ("Into or out of a folder", "Drag"),
     ("Snap while moving", "Ctrl"),
     ("Scale around the middle", "Alt + corner"),
     ("Move the window", "Right drag"),

@@ -1,7 +1,7 @@
 //! Between the board and other programs: paste, drop, copy and drag out.
 
 use crate::app::App;
-use crate::board::{Content, FULL_CROP, Item, ItemId, Media, import_scale, layout_rows, union};
+use crate::board::{Content, FULL_CROP, Folder, Item, ItemId, Media, import_scale, layout_rows, union};
 use crate::doc::Next;
 use crate::export::{self, Form, Pick};
 use crate::import::{self, Imported};
@@ -21,6 +21,8 @@ const AT_ONCE: Duration = Duration::from_millis(150);
 /// Items on their way to another board, with where to read their media.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Bundle {
+    #[serde(default)]
+    pub folders: Vec<Folder>,
     pub items: Vec<Item>,
     pub media: Vec<(Media, PathBuf)>,
 }
@@ -54,7 +56,9 @@ impl App {
             return;
         }
         let (send, ctx) = (self.arrived.0.clone(), self.ctx.clone());
-        let p = import::start(&self.doc.store, incoming, at, move |i| {
+        let into = self.doc.board.folder_at(at);
+        let p = import::start(&self.doc.store, incoming, at, move |mut i| {
+            i.into = into;
             let _ = send.send(i);
             ctx.request_repaint();
         });
@@ -77,6 +81,7 @@ impl App {
         }
         let first = self.doc.board.items().is_empty();
         let mut items: Vec<Item> = Vec::new();
+        let mut folders = Vec::new();
         for m in &found.media {
             let k = import_scale(m.width, m.height);
             let name = Path::new(&m.name).file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -108,10 +113,13 @@ impl App {
             }
         }
         if !found.items.is_empty() {
-            items.extend(self.at_place(found.items, found.at));
+            let copied = self.at_place(found.items, found.groups, found.at);
+            items.extend(copied.0);
+            folders = copied.1;
         }
         if !items.is_empty() {
-            self.doc.board.arrive(items);
+            self.into_folder(found.into, &mut items, &mut folders);
+            self.doc.board.arrive(items, folders);
             if first {
                 self.canvas.fitted = Some(crate::canvas::Fitted::Everything);
                 self.canvas.fitted_in = None;
@@ -128,14 +136,14 @@ impl App {
     }
 
     /// Copied items as new ones around `at`.
-    fn at_place(&mut self, items: Vec<Item>, at: Pos2) -> Vec<Item> {
-        let mut items = self.doc.board.with_new_ids(items);
+    fn at_place(&mut self, items: Vec<Item>, folders: Vec<Folder>, at: Pos2) -> (Vec<Item>, Vec<Folder>) {
+        let (mut items, folders) = self.doc.board.renumber(items, folders, false);
         if let Some(b) = union(items.iter().map(|i| i.bounds())) {
             for i in &mut items {
                 i.set_centre(i.centre() + (at - b.center()));
             }
         }
-        items
+        (items, folders)
     }
 
     /// As large on screen as any other, however far out the view is.
@@ -222,9 +230,10 @@ impl App {
         };
         let (send, result) = bounded(1);
         let (store, ctx) = (self.doc.store.clone(), self.ctx.clone());
+        let folders = self.doc.board.selected_folders();
         let ids = if cut { picks.iter().map(|p| p.item.id).collect() } else { HashSet::new() };
         std::thread::spawn(move || {
-            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::copy(&store, &picks, form))).unwrap_or_else(|_| Err("it can't be read".into()));
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::copy(&store, &picks, folders, form))).unwrap_or_else(|_| Err("it can't be read".into()));
             let _ = send.send(made);
             ctx.request_repaint();
         });
@@ -289,12 +298,16 @@ impl App {
             return;
         };
         if bundle.media.iter().all(|(m, _)| self.doc.store.media(&m.hash).is_some()) {
-            let items = self.at_place(bundle.items, at);
-            self.doc.board.add(items);
+            let into = self.doc.board.folder_at(at);
+            let (mut items, mut folders) = self.at_place(bundle.items, bundle.folders, at);
+            self.into_folder(into, &mut items, &mut folders);
+            self.doc.board.add(items, folders);
             return;
         }
         let (send, ctx) = (self.arrived.0.clone(), self.ctx.clone());
-        self.imports.push(import::bring(&self.doc.store, bundle, at, move |i| {
+        let into = self.doc.board.folder_at(at);
+        self.imports.push(import::bring(&self.doc.store, bundle, at, move |mut i| {
+            i.into = into;
             let _ = send.send(i);
             ctx.request_repaint();
         }));

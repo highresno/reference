@@ -1,6 +1,6 @@
 //! From the board to other programs: files for dragging and copying, and what goes on the clipboard.
 
-use crate::board::{Content, Item, Media, MediaKind, union};
+use crate::board::{Content, Folder, Item, Media, MediaKind, union};
 use crate::media::{self, Pixels};
 use crate::paths;
 use crate::platform::{Offer, OfferImage};
@@ -165,7 +165,7 @@ fn for_offer(rgba: image::RgbaImage) -> Result<OfferImage, String> {
     Ok(OfferImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw(), png })
 }
 
-pub fn copy(store: &Store, picks: &[Pick], form: Form) -> Copied {
+pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, form: Form) -> Copied {
     let media: Vec<(&Pick, &Arc<Media>)> = picks.iter().filter_map(|p| Some((p, p.media.as_ref()?))).collect();
     if form == Form::Image {
         let shown: Vec<_> = media.iter().filter(|(_, m)| m.kind != MediaKind::File).copied().collect();
@@ -230,7 +230,7 @@ pub fn copy(store: &Store, picks: &[Pick], form: Form) -> Copied {
     {
         return Err(e.clone());
     }
-    let bundle = (form == Form::All).then(|| Bundle { items: picks.iter().map(|p| (*p.item).clone()).collect(), media: from });
+    let bundle = (form == Form::All).then(|| Bundle { items: picks.iter().map(|p| (*p.item).clone()).collect(), folders, media: from });
     out.own = bundle.as_ref().and_then(|b| serde_json::to_vec(b).ok());
     Ok((out, bundle, missing))
 }
@@ -249,7 +249,7 @@ mod tests {
         item.content = Content::Media(m.hash.clone());
         store.put(m, Some(svg.to_vec()));
         let pick = |i: &Item| Pick { item: Arc::new(i.clone()), media: store.media(i.media().unwrap()), at: 0.0 };
-        let all = |i: &Item| copy(&store, &[pick(i)], Form::All).unwrap().0;
+        let all = |i: &Item| copy(&store, &[pick(i)], vec![], Form::All).unwrap().0;
         let o = all(&item);
         assert_eq!(o.svg.as_deref(), Some(&svg[..]));
         assert!(o.pdf.unwrap().starts_with(b"%PDF"));
@@ -280,7 +280,7 @@ mod tests {
         let mut other = item.clone();
         other.id = 2;
         other.x = item.bounds().width() * 2.0;
-        let both = copy(&store, &[pick(&item), pick(&other)], Form::Image).unwrap().0.image.unwrap();
+        let both = copy(&store, &[pick(&item), pick(&other)], vec![], Form::Image).unwrap().0.image.unwrap();
         assert!(both.width > both.height * 2, "{} x {}", both.width, both.height);
         assert_eq!((both.rgba[3], both.rgba[both.width as usize * 2 + 3]), (255, 0), "see-through between them");
         store.close(false);

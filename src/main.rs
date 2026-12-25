@@ -10,6 +10,7 @@ mod chrome;
 mod doc;
 mod draw;
 mod export;
+mod folderview;
 mod gpu;
 mod import;
 mod keymap;

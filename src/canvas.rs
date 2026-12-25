@@ -5,7 +5,8 @@
 //! Right drag moves the window, right click opens the menu. Dragging an item out of the window hands it to the program there.
 
 use crate::app::App;
-use crate::board::{Content, Item, ItemId, rotate};
+use crate::board::{Content, FolderId, Item, ItemId, Unit, rotate};
+use crate::folderview::Title;
 use crate::keymap::{Action, of_number_pad};
 use crate::platform;
 use crate::transform::{Axis, Held, Kind, Transform, set_crop};
@@ -30,7 +31,7 @@ pub enum Gesture {
     /// The button is down and nothing has moved yet.
     Press {
         at: Pos2,
-        item: Option<ItemId>,
+        item: Option<Unit>,
         add: bool,
     },
     Box {
@@ -75,7 +76,10 @@ pub struct Canvas {
     pub gesture: Gesture,
     pub guides: Vec<(Axis, f32)>,
     pub label: Option<String>,
-    pub hover: Option<ItemId>,
+    pub hover: Option<Unit>,
+    pub titles: Vec<Title>,
+    /// Letting go now puts what is moved in this folder, or out on the board.
+    pub drop_to: Option<Option<FolderId>>,
     pub before_focus: Option<(ItemId, crate::camera::Camera)>,
     pub fitted: Option<Fitted>,
     /// The window it was fitted in, and whether the panel was open.
@@ -329,7 +333,7 @@ impl App {
             return;
         };
         let world = self.view.to_board(area, p);
-        self.canvas.hover = if over { self.hit(world) } else { None };
+        self.canvas.hover = if over { self.under(area, p) } else { None };
 
         // panning works in the middle of everything
         if over && middle && !matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. }) {
@@ -373,10 +377,22 @@ impl App {
                 }
                 let others: Vec<Rect> = if held.ctrl && t.kind == Kind::Move {
                     let seen = Rect::from_min_max(self.view.to_board(area, area.min), self.view.to_board(area, area.max));
-                    self.doc.board.items().iter().filter(|i| !t.start.contains_key(&i.id) && self.shown(i.id)).map(|i| i.bounds()).filter(|b| b.intersects(seen)).collect()
+                    self.doc
+                        .board
+                        .items()
+                        .iter()
+                        .filter(|i| !t.start.contains_key(&i.id) && self.shown(i.id))
+                        .filter_map(|i| self.doc.board.place_of(Unit::Item(i.id)))
+                        .filter(|b| b.intersects(seen))
+                        .collect()
                 } else {
                     vec![]
                 };
+                if t.kind == Kind::Move {
+                    self.doc.board.hold(t.start.keys().copied());
+                } else {
+                    self.doc.board.let_go();
+                }
                 let mut o = t.at(world, held, &others, REACH / self.view.now.zoom);
                 let same = self.doc.board.items().iter().filter_map(|i| Some((i, o.items.get(&i.id)?))).all(|(a, b)| **a == *b);
                 if !same {
@@ -388,6 +404,10 @@ impl App {
                         }
                     });
                 }
+                // with the button held it is the pointer that points; with G it is where things end up
+                let at = if t.modal { self.doc.board.selection_bounds().map(|b| b.center()) } else { Some(world) };
+                self.canvas.drop_to =
+                    at.filter(|_| t.kind == Kind::Move && t.number().is_none() && !t.waiting).map(|at| self.doc.board.folder_at(at)).filter(|to| self.doc.board.moves_to(*to));
                 self.canvas.guides = o.guides;
                 self.canvas.label = Some(o.label);
                 let done = if t.modal { left } else { left_up || !down };
@@ -407,7 +427,17 @@ impl App {
             }
             Gesture::Box { from, before } => {
                 let rect = Rect::from_two_pos(from, world);
-                let hits: Vec<ItemId> = self.doc.board.items().iter().filter(|i| self.shown(i.id) && touches(i, rect)).flat_map(|i| self.doc.board.with_group(i.id)).collect();
+                let hits: Vec<ItemId> = self
+                    .doc
+                    .board
+                    .items()
+                    .iter()
+                    .filter(|i| self.shown(i.id))
+                    .filter(
+                        |i| if self.doc.board.hidden_in(i.id).is_some() { self.doc.board.place_of(Unit::Item(i.id)).is_some_and(|r| r.intersects(rect)) } else { touches(i, rect) },
+                    )
+                    .map(|i| i.id)
+                    .collect();
                 self.doc.board.selection = before.iter().copied().chain(hits).collect();
                 if !left_up && down {
                     self.canvas.gesture = Gesture::Box { from, before };
@@ -416,21 +446,21 @@ impl App {
             Gesture::Press { at, item, add } => {
                 if left_up || !down {
                     if item.is_some() || !add {
-                        self.doc.board.select(item, add);
+                        self.pick(item, add);
                     }
                     if double {
                         self.double_click(area, held);
                     }
                 } else if (p - at).length() > DRAG_START {
                     let from = self.view.to_board(area, at);
-                    if let Some(id) = item {
+                    if let Some(unit) = item {
                         // Ctrl held for snapping does not pick up what was selected before
-                        if !self.doc.board.is_selected(id) {
-                            self.doc.board.select(Some(id), false);
+                        if !self.is_picked(unit) {
+                            self.pick(Some(unit), false);
                         }
                         self.doc.board.begin();
                         let items = self.doc.board.selected().cloned().collect();
-                        if let Some(t) = Transform::new(Kind::Move, false, items, from, None) {
+                        if let Some(t) = Transform::new(Kind::Move, false, items, self.doc.board.selection_bounds(), from, None) {
                             self.canvas.gesture = Gesture::Transform(t);
                         }
                     } else {
@@ -445,10 +475,10 @@ impl App {
                 let moved = moved || (p - at).length() > DRAG_START;
                 if right_up {
                     if !moved && over {
-                        if let Some(id) = self.canvas.hover
-                            && !self.doc.board.is_selected(id)
+                        if let Some(unit) = self.canvas.hover
+                            && !self.is_picked(unit)
                         {
-                            self.doc.board.select(Some(id), false);
+                            self.pick(Some(unit), false);
                         } else if self.canvas.hover.is_none() {
                             self.doc.board.selection.clear();
                         }
@@ -509,9 +539,13 @@ impl App {
                     };
                     let items = self.doc.board.selected().cloned().collect();
                     self.doc.board.begin();
-                    if let Some(t) = Transform::new(kind, false, items, world, pivot) {
+                    if let Some(t) = Transform::new(kind, false, items, self.doc.board.selection_bounds(), world, pivot) {
                         self.canvas.gesture = Gesture::Transform(t);
                     }
+                    return;
+                }
+                if let Some(f) = self.title_arrow(p) {
+                    self.toggle_folder(f);
                     return;
                 }
                 self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, add: held.ctrl };
@@ -522,11 +556,21 @@ impl App {
     /// Double click: this one fills the window; again: back to where you were. A note opens for writing.
     fn double_click(&mut self, area: Rect, held: Held) {
         let time = self.time();
-        let Some(id) = self.canvas.hover else {
-            if !held.ctrl {
-                self.focus(area, true);
+        let id = match self.canvas.hover {
+            Some(Unit::Item(id)) => id,
+            Some(Unit::Folder(f)) => {
+                match self.canvas.pointer.and_then(|p| self.title_name(p)) {
+                    Some(f) => self.ask_folder_name(f),
+                    None => self.toggle_folder(f),
+                }
+                return;
             }
-            return;
+            None => {
+                if !held.ctrl {
+                    self.focus(area, true);
+                }
+                return;
+            }
         };
         let Some(item) = self.doc.board.get(id).cloned() else { return };
         if let Content::Note(text) = item.content {
@@ -541,11 +585,6 @@ impl App {
                 self.view.go(self.fit(area, item.bounds()), time);
             }
         }
-    }
-
-    /// The frontmost item at a point.
-    fn hit(&self, p: Pos2) -> Option<ItemId> {
-        self.doc.board.items().iter().rev().find(|i| self.shown(i.id) && i.contains(p)).map(|i| i.id)
     }
 
     fn window_edge(&self, area: Rect, p: Pos2) -> Option<egui::ResizeDirection> {
@@ -584,11 +623,9 @@ impl App {
 
     /// Corners of the selection on the board: turned with a single item, straight around several.
     pub fn selection_corners(&self) -> Option<[Pos2; 4]> {
-        let mut s = self.doc.board.selected();
-        match (s.next(), s.next()) {
-            (Some(one), None) => Some(one.corners()),
-            (Some(_), _) => self.doc.board.selection_bounds().map(|b| [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]),
-            _ => None,
+        match self.doc.board.selected_units()[..] {
+            [one] => self.outline_of(one),
+            _ => self.doc.board.selection_bounds().map(|b| [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]),
         }
     }
     fn selection_middle(&self, area: Rect) -> Pos2 {
@@ -694,6 +731,9 @@ impl App {
     pub fn scrub_bar(&self, area: Rect) -> Option<(String, Rect)> {
         let mut s = self.doc.board.selected();
         let (Some(item), None) = (s.next(), s.next()) else { return None };
+        if self.doc.board.hidden_in(item.id).is_some() {
+            return None;
+        }
         let m = self.doc.media(item).filter(|m| m.duration > 0.0)?;
         let r = self.view.rect_to_screen(area, item.bounds()).intersect(area);
         if item.rot != 0.0 || r.width() < 120.0 || r.height() < 80.0 {

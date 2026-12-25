@@ -49,13 +49,13 @@ pub enum Next {
 }
 
 impl Doc {
-    pub fn new(gpu: &Arc<Gpu>, ctx: &Context, store: Store, items: Vec<Item>, path: Option<PathBuf>) -> Self {
+    pub fn new(gpu: &Arc<Gpu>, ctx: &Context, store: Store, state: BoardState, path: Option<PathBuf>) -> Self {
         let now = Instant::now();
         store.set_home(path.as_deref());
         Self {
             pictures: Pictures::new(gpu.clone(), &store, ctx),
             players: Players::new(gpu.clone(), &store, ctx),
-            board: Board::new(items),
+            board: Board::load(state.items, state.folders),
             store,
             path,
             folders: vec![],
@@ -81,7 +81,11 @@ impl Doc {
         let c = view.target();
         // a note nobody has written in yet is not worth keeping
         let blank = |i: &Item| matches!(&i.content, Content::Note(t) if t.trim().is_empty());
-        BoardState { items: self.board.items().iter().filter(|i| !blank(i)).map(|i| (**i).clone()).collect(), camera: Some([c.zoom, c.centre.x, c.centre.y]) }
+        BoardState {
+            items: self.board.items().iter().filter(|i| !blank(i)).map(|i| (**i).clone()).collect(),
+            folders: self.board.folders().to_vec(),
+            camera: Some([c.zoom, c.centre.x, c.centre.y]),
+        }
     }
 }
 
@@ -164,7 +168,7 @@ impl App {
         self.prefs.save();
         let wake = self.ctx.clone();
         if let Ok(empty) = Store::create(move || wake.request_repaint()) {
-            let doc = Doc::new(&self.gpu, &self.ctx, empty, vec![], None);
+            let doc = Doc::new(&self.gpu, &self.ctx, empty, BoardState::default(), None);
             let old = std::mem::replace(&mut self.doc, doc);
             let view = std::mem::take(&mut self.view);
             self.shut(old, &view);
@@ -222,10 +226,11 @@ impl App {
         let wake = self.ctx.clone();
         match Store::open(path, move || wake.request_repaint()) {
             Ok((store, state)) => {
-                let doc = Doc::new(&self.gpu, &self.ctx, store, state.items, Some(path.into()));
-                self.replace(doc, state.camera.map(View::load));
+                let camera = state.camera;
+                let doc = Doc::new(&self.gpu, &self.ctx, store, state, Some(path.into()));
+                self.replace(doc, camera.map(View::load));
                 self.prefs.used(path);
-                if state.camera.is_none() {
+                if camera.is_none() {
                     self.canvas.fitted = Some(Fitted::Everything);
                 }
             }
@@ -241,7 +246,7 @@ impl App {
         let wake = self.ctx.clone();
         match Store::resume(&found, move || wake.request_repaint()) {
             Ok((store, state)) => {
-                let mut doc = Doc::new(&self.gpu, &self.ctx, store, state.items, found.project.clone());
+                let mut doc = Doc::new(&self.gpu, &self.ctx, store, state, found.project.clone());
                 doc.board.revision = 1; // it differs from the project file
                 doc.remembered = 1;
                 self.replace(doc, None);
@@ -254,7 +259,7 @@ impl App {
         let wake = self.ctx.clone();
         match Store::create(move || wake.request_repaint()) {
             Ok(store) => {
-                let doc = Doc::new(&self.gpu, &self.ctx, store, vec![], None);
+                let doc = Doc::new(&self.gpu, &self.ctx, store, BoardState::default(), None);
                 self.replace(doc, None);
             }
             Err(e) => self.complain(e),

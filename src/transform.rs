@@ -56,8 +56,9 @@ pub struct Outcome {
 }
 
 impl Transform {
-    pub fn new(kind: Kind, modal: bool, items: Vec<Arc<Item>>, from: Pos2, pivot: Option<Pos2>) -> Option<Self> {
-        let bounds = crate::board::union(items.iter().map(|i| i.bounds()))?;
+    /// `bounds` is what is seen of the items: with a folder there is a frame around them.
+    pub fn new(kind: Kind, modal: bool, items: Vec<Arc<Item>>, bounds: Option<Rect>, from: Pos2, pivot: Option<Pos2>) -> Option<Self> {
+        let bounds = bounds.or_else(|| crate::board::union(items.iter().map(|i| i.bounds())))?;
         Some(Self {
             kind,
             modal,
@@ -242,7 +243,7 @@ mod tests {
     use egui::pos2;
 
     fn go(kind: Kind, modal: bool, items: Vec<Item>, from: Pos2, to: Pos2, pivot: Option<Pos2>, typed: &str, held: Held) -> HashMap<u64, Item> {
-        let mut t = Transform::new(kind, modal, items.into_iter().map(Arc::new).collect(), from, pivot).unwrap();
+        let mut t = Transform::new(kind, modal, items.into_iter().map(Arc::new).collect(), None, from, pivot).unwrap();
         t.typed = typed.into();
         t.at(to, held, &[Rect::from_min_max(pos2(200.0, -25.0), pos2(300.0, 25.0))], 10.0).items
     }
@@ -266,7 +267,7 @@ mod tests {
 
     #[test]
     fn nothing_jumps_when_the_pointer_comes_in_from_outside() {
-        let mut t = Transform::new(Kind::Move, true, vec![Arc::new(test_item(1, 0.0, 0.0))], pos2(400.0, 300.0), None).unwrap();
+        let mut t = Transform::new(Kind::Move, true, vec![Arc::new(test_item(1, 0.0, 0.0))], None, pos2(400.0, 300.0), None).unwrap();
         t.waiting = true;
         assert_eq!(t.at(pos2(9.0, 9.0), Held::default(), &[], 1.0).items[&1].x, 0.0);
         t.place(pos2(9.0, 9.0));

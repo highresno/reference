@@ -11,3 +11,4 @@
 | Short message | `App::say`, `App::complain` | src/app.rs |
 | Colours, sizes, fonts, icons | `Tokens` and constants | src/theme.rs |
 | Move, scale, rotate | `Transform` | src/transform.rs |
+| Frame and name of a folder | `App::draw_folder` | src/folderview.rs |

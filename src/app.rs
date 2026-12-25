@@ -101,7 +101,7 @@ impl App {
         let wake = ctx.clone();
         let store = Store::create(move || wake.request_repaint())?;
         let mut app = Self {
-            doc: Doc::new(&gpu, &ctx, store, vec![], None),
+            doc: Doc::new(&gpu, &ctx, store, Default::default(), None),
             gpu,
             view: View::default(),
             canvas: Canvas::default(),
@@ -178,16 +178,21 @@ impl App {
     }
     /// A transform that follows the pointer without a button.
     pub fn following(&self, kind: Kind, items: Vec<Arc<Item>>, area: Rect) -> Option<Transform> {
-        let mut t = Transform::new(kind, true, items, self.pointer_on_board(area), None)?;
+        let mut t = Transform::new(kind, true, items, self.doc.board.selection_bounds(), self.pointer_on_board(area), None)?;
         t.waiting = self.ctx.pointer_latest_pos().is_none_or(|p| !area.contains(p));
         Some(t)
     }
     pub fn settle_gesture(&mut self, keep: bool) {
+        let to = self.canvas.drop_to.take();
         if keep {
+            if let Some(to) = to {
+                self.doc.board.put_in(to);
+            }
             self.doc.board.commit()
         } else {
             self.doc.board.cancel()
         }
+        self.doc.board.let_go();
         self.canvas.gesture = Gesture::None;
         self.canvas.guides.clear();
         self.canvas.label = None;
@@ -216,6 +221,9 @@ impl App {
         }
     }
     pub fn shown_bounds(&self) -> Option<Rect> {
+        if self.solo.is_none() {
+            return self.doc.board.bounds();
+        }
         union(self.doc.board.items().iter().filter(|i| self.shown(i.id)).map(|i| i.bounds()))
     }
     /// `b` as large as it can be in what the bar and the media panel leave free.
@@ -340,8 +348,19 @@ impl App {
                 }
             }
             ResetCrop => self.doc.board.edit_selected(|i| crate::transform::set_crop(i, FULL_CROP)),
-            Group => self.doc.board.group_selected(true),
-            Ungroup => self.doc.board.group_selected(false),
+            Group | Ungroup => {
+                // solo knows only items
+                self.doc.board.unfold(false);
+                let done = if a == Group { self.doc.board.fold() } else { self.doc.board.unfold_selected() };
+                self.doc.board.unfold(self.solo.is_some());
+                if !done {
+                    self.say(if a == Group { "That is a folder already" } else { "Select a folder first" });
+                }
+            }
+            OpenFolder => match self.doc.board.selected_folder() {
+                Some(f) => self.toggle_folder(f),
+                None => self.say("Select one folder first"),
+            },
             Arrange => {
                 self.doc.board.arrange();
                 self.focus(area, self.doc.board.selection.len() < 2);
@@ -358,12 +377,16 @@ impl App {
                 n.set_centre(at);
                 let id = n.id;
                 self.doc.board.begin();
-                self.doc.board.add(vec![n]);
+                self.doc.board.add(vec![n], vec![]);
                 self.canvas.edit_note(id, String::new());
             }
             Rename => {
-                let one = self.doc.board.selected().next().map(|i| i.name.clone()).unwrap_or_default();
-                self.chrome.ask_name(one);
+                if let Some(f) = self.doc.board.selected_folder() {
+                    self.ask_folder_name(f);
+                } else {
+                    let one = self.doc.board.selected().next().map(|i| i.name.clone()).unwrap_or_default();
+                    self.chrome.ask_name(one);
+                }
             }
             Focus => {
                 let twice = now - self.last_f < 0.35;
@@ -399,6 +422,7 @@ impl App {
                     None if picked.is_empty() => self.say("Select something first"),
                     None => {
                         self.solo = Some(self::Solo { items: picked, from: self.doc.board.next(), view: self.view.target(), fitted: self.canvas.fitted });
+                        self.doc.board.unfold(true);
                         self.focus(area, true);
                     }
                 }
@@ -530,6 +554,7 @@ impl App {
     }
     pub fn end_solo(&mut self) {
         if let Some(s) = self.solo.take() {
+            self.doc.board.unfold(false);
             let now = self.time();
             // the window may have changed size since
             let fit = s.fitted.zip(self.canvas.fitted_in).and_then(|(what, (area, _))| self.camera_for(area, what));
@@ -547,7 +572,7 @@ impl App {
     fn next_item(&mut self, area: Rect, on: bool) {
         // with one item alone on screen the next one takes its place
         let alone = self.solo.as_ref().is_some_and(|s| s.items.len() == 1);
-        let order = self.doc.board.reading_order(|i| alone || self.shown(i.id));
+        let order = self.doc.board.reading_order(|i| (alone || self.shown(i.id)) && self.doc.board.hidden_in(i.id).is_none());
         if order.is_empty() {
             return;
         }
