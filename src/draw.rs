@@ -227,7 +227,7 @@ impl App {
                     painter.line_segment([p - along, p + along], Stroke::new(1.0, t.accent.gamma_multiply(0.5)));
                 }
                 if let (Some(label), Some(p)) = (&self.canvas.label, self.ctx.pointer_latest_pos()) {
-                    let g = painter.layout_no_wrap(label.clone(), theme::mono(theme::TEXT_SM), t.text);
+                    let g = painter.layout_no_wrap(label.clone(), theme::code(theme::TEXT_SM), t.text);
                     let r = Rect::from_min_size(p + vec2(18.0, 18.0), g.size() + vec2(16.0, 10.0));
                     let r = r.translate(vec2((area.max.x - r.max.x).min(0.0), (area.max.y - r.max.y).min(0.0)));
                     painter.rect(r, theme::RADIUS_POPOVER, t.menu, Stroke::new(1.0, t.border), StrokeKind::Inside);

@@ -99,7 +99,8 @@ pub fn sans(size: f32) -> FontId {
 pub fn medium(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("medium".into()))
 }
-pub fn mono(size: f32) -> FontId {
+/// Keys, codes and numbers: figures of one width, and I, l and 0 that cannot be mixed up.
+pub fn code(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 pub fn icon_font(size: f32) -> FontId {
@@ -134,17 +135,18 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     };
     let medium = FontFamily::Name("medium".into());
-    add("geist", include_bytes!("../assets/fonts/Geist-Regular.ttf"), &[FontFamily::Proportional]);
-    add("geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf"), &[medium.clone()]);
-    add("geist-mono", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"), &[FontFamily::Monospace]);
+    add("magnus", include_bytes!("../assets/fonts/MagnusSans-Regular.ttf"), &[FontFamily::Proportional]);
+    add("magnus-medium", include_bytes!("../assets/fonts/MagnusSans-Medium.ttf"), &[medium.clone()]);
+    add("magnus-code", include_bytes!("../assets/fonts/MagnusSans-Code.ttf"), &[FontFamily::Monospace]);
     add("hugeicons", include_bytes!("../assets/fonts/hugeicons.ttf"), &[FontFamily::Name("icons".into())]);
-    // anything Geist lacks
-    for family in [medium.clone(), FontFamily::Monospace] {
-        f.families.entry(family).or_default().push("geist".into());
-    }
-    f.font_data.insert("emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/NotoEmoji-Regular.ttf"))));
-    for family in [FontFamily::Proportional, medium, FontFamily::Monospace] {
-        f.families.entry(family).or_default().push("emoji".into());
+    // what Magnus Sans lacks, for the names of files: Greek and Cyrillic, then emoji
+    let fallbacks: [(&str, &'static [u8]); 2] =
+        [("geist", include_bytes!("../assets/fonts/Geist-Regular.ttf")), ("emoji", include_bytes!("../assets/fonts/NotoEmoji-Regular.ttf"))];
+    for (name, bytes) in fallbacks {
+        f.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
+        for family in [FontFamily::Proportional, medium.clone(), FontFamily::Monospace] {
+            f.families.entry(family).or_default().push(name.into());
+        }
     }
     ctx.set_fonts(f);
 }
@@ -162,7 +164,7 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
             (egui::TextStyle::Button, sans(TEXT_MD)),
             (egui::TextStyle::Small, sans(TEXT_SM)),
             (egui::TextStyle::Heading, medium(TEXT_LG)),
-            (egui::TextStyle::Monospace, mono(TEXT_SM)),
+            (egui::TextStyle::Monospace, code(TEXT_SM)),
         ]
         .into();
         let v = &mut s.visuals;

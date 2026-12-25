@@ -172,7 +172,7 @@ fn row_with(ui: &mut Ui, t: &Tokens, text: &str, (detail, tint): (&str, Color32)
         ui.painter().rect_filled(rect, theme::RADIUS, t.hover);
     }
     let colour = if enabled { t.text } else { t.muted.gamma_multiply(0.6) };
-    let right = ui.painter().layout_no_wrap(detail.into(), theme::mono(theme::TEXT_SM - 1.0), tint);
+    let right = ui.painter().layout_no_wrap(detail.into(), theme::code(theme::TEXT_SM - 1.0), tint);
     let inner = rect.shrink2(vec2(S2, 0.0));
     let left = elide(ui.painter(), text, theme::sans(theme::TEXT_MD), colour, inner.width() - right.size().x - if detail.is_empty() { 0.0 } else { S3 });
     ui.painter().galley(pos2(inner.min.x, inner.center().y - left.size().y / 2.0), left, colour);
@@ -838,7 +838,7 @@ impl App {
             1.0 / self.ctx.input(|i| i.stable_dt).max(1e-4)
         );
         let p = self.ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("numbers")));
-        let g = p.layout_no_wrap(text, theme::mono(theme::TEXT_SM), t.text);
+        let g = p.layout_no_wrap(text, theme::code(theme::TEXT_SM), t.text);
         let r = Rect::from_min_size(area.left_bottom() - vec2(-S2, g.size().y + 2.0 * S2 + S2), g.size() + Vec2::splat(2.0 * S2));
         p.rect(r, theme::RADIUS_POPOVER, t.menu, Stroke::new(1.0, t.border), StrokeKind::Inside);
         p.galley(r.min + Vec2::splat(S2), g, t.text);

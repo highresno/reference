@@ -151,7 +151,7 @@ impl Updates {
                 }
                 if n.log_open {
                     ScrollArea::both().max_height(160.0).show(ui, |ui| {
-                        ui.add(egui::Label::new(RichText::new(&n.log).font(theme::mono(theme::TEXT_SM - 1.0)).color(t.muted)).selectable(true).extend());
+                        ui.add(egui::Label::new(RichText::new(&n.log).font(theme::code(theme::TEXT_SM - 1.0)).color(t.muted)).selectable(true).extend());
                     });
                 }
                 ui.horizontal(|ui| {
@@ -185,7 +185,7 @@ impl Updates {
             ui.horizontal(|ui| {
                 text(ui, p.step.label(), theme::TEXT_MD, t.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{:.0}%", p.done * 100.0)).font(theme::mono(theme::TEXT_SM)).color(t.muted))
+                    ui.label(RichText::new(format!("{:.0}%", p.done * 100.0)).font(theme::code(theme::TEXT_SM)).color(t.muted))
                 });
             });
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
