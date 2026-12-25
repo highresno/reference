@@ -1,11 +1,13 @@
 //! The work behind the update button: the state file shared with the launcher, asking GitHub, and
 //! fetching, building and laying ready a new version. Nothing here draws.
 
+use crossbeam_channel::RecvTimeoutError;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Where failures are reported, as issues that the AI reads.
 const REPO: &str = "highresno/reference";
@@ -317,27 +319,40 @@ fn build(home: &Path, channel: Channel, cancel: &AtomicBool, tell: impl Fn(Progr
             lines
         })
     });
+    // read on the side: one big part takes a while, and Cancel must work meanwhile
+    let (send, lines) = crossbeam_channel::unbounded();
+    if let Some(out) = child.stdout.take() {
+        std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).try_for_each(|l| send.send(l)));
+    }
     // cargo names every part, also those it has from before
     let counted = home.join("build_total");
     let total: usize = std::fs::read_to_string(&counted).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(600);
-    let (mut parts, mut changed) = (0usize, 0usize);
-    for line in child.stdout.take().into_iter().flat_map(|o| BufReader::new(o).lines().map_while(Result::ok)) {
+    let (mut parts, mut changed, began) = (0usize, 0usize, Instant::now());
+    loop {
+        match lines.recv_timeout(Duration::from_millis(250)) {
+            Ok(line) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+                if v["reason"] == "compiler-artifact" {
+                    parts += 1;
+                    changed += usize::from(v["fresh"] == false);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
+            stop_all(&mut child);
             break;
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-        if v["reason"] != "compiler-artifact" {
-            continue;
-        }
-        parts += 1;
-        changed += usize::from(v["fresh"] == false);
         let detail = match changed {
             0 => String::new(),
             1 => "1 changed part".into(),
             n => format!("{n} changed parts"),
         };
-        tell(Progress { step: Step::Build, done: 0.08 + 0.82 * parts as f32 / total.max(parts) as f32, detail });
+        // the app itself comes last and takes the longest, so the count alone would stand still near the end
+        let counted = parts as f32 / total.max(parts) as f32;
+        let waited = 1.0 - (-began.elapsed().as_secs_f32() / 30.0).exp();
+        tell(Progress { step: Step::Build, done: 0.08 + 0.82 * counted * (0.3 + 0.7 * waited), detail });
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
@@ -366,6 +381,14 @@ fn build(home: &Path, channel: Channel, cancel: &AtomicBool, tell: impl Fn(Progr
     stopped()?;
     tell(Progress { step: Step::Restart, done: 1.0, detail: String::new() });
     Ok(End::Ready { commit })
+}
+
+/// Ends cargo and the compilers it started.
+fn stop_all(cargo: &mut std::process::Child) {
+    if cfg!(windows) {
+        let _ = output(Command::new("taskkill").args(["/T", "/F", "/PID", &cargo.id().to_string()]));
+    }
+    let _ = cargo.kill();
 }
 
 /// Puts the launcher that came with this version in place, so it is updated by the same button. A program

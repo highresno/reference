@@ -49,6 +49,8 @@ struct Notice {
     log: String,
     log_open: bool,
     again: bool,
+    /// About asking GitHub: gone when that works again.
+    asking: bool,
 }
 
 #[derive(PartialEq)]
@@ -189,7 +191,7 @@ impl Updates {
         if !open {
             self.card(Kind::New, title, text.clone());
         }
-        self.notice = Some(Notice { title: title.into(), text, log, log_open: false, again: true });
+        self.notice = Some(Notice { title: title.into(), text, log, log_open: false, again: true, asking: false });
     }
 
     fn ended(&mut self, end: End, open: bool) {
@@ -219,7 +221,7 @@ impl Updates {
         }
     }
     fn offline(&mut self) {
-        self.notice = Some(Notice { title: "You're offline".into(), text: String::new(), log: String::new(), log_open: false, again: true });
+        self.notice = Some(Notice { title: "You're offline".into(), text: String::new(), log: String::new(), log_open: false, again: true, asking: true });
     }
 
     /// `open`: the popover is showing. `unsaved`: the board has something its file does not.
@@ -227,7 +229,7 @@ impl Updates {
         self.checking = false;
         // another window may have changed something
         self.state = State::load(&self.home).unwrap_or_else(|| self.state.clone());
-        let offline = self.notice.as_ref().is_some_and(|n| n.title == "You're offline");
+        let asking = self.notice.as_ref().is_some_and(|n| n.asking);
         match found {
             Err(Failure::Offline) if asked => self.offline(),
             Err(Failure::Offline) => {}
@@ -236,16 +238,18 @@ impl Updates {
                 if asked {
                     self.notice = Some(Notice {
                         title: "Updates could not be checked".into(),
-                        text: e.lines().next_back().unwrap_or_default().into(),
+                        // git says what is wrong first, and general advice after it
+                        text: e.lines().find(|l| l.starts_with("fatal:")).or(e.lines().next_back()).unwrap_or_default().into(),
                         log: String::new(),
                         log_open: false,
                         again: true,
+                        asking: true,
                     });
                 }
             }
             Ok(new) => {
                 self.checked = Some(Instant::now());
-                if offline {
+                if asking {
                     self.notice = None;
                     self.card(Kind::Info, "Back online", "");
                 }
@@ -281,7 +285,7 @@ impl Updates {
                 self.cover =
                     Some(Cover { title: "Crashed on launch", text: "Going back to the previous version".into(), bad: true, until: Instant::now() + Duration::from_millis(1800) });
                 let text = format!("The app went back to {} automatically. Change {} is flagged and the AI has been told.", short(&back_to), short(&commit));
-                self.notice = Some(Notice { title: "The new version crashed on launch".into(), text, log: String::new(), log_open: false, again: false });
+                self.notice = Some(Notice { title: "The new version crashed on launch".into(), text, log: String::new(), log_open: false, again: false, asking: false });
                 self.dot = true;
                 engine::report(self.home.clone(), format!("Crashed on launch: {}", short(&commit)), engine::crash_log());
             }
