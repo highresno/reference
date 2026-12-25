@@ -336,8 +336,10 @@ impl App {
         if files.is_empty() {
             return;
         }
-        if let Err(e) = self.desktop.drag_out(&files) {
-            self.complain(e);
+        log::info!("dragging out {} files", files.len());
+        match self.desktop.drag_out(&files) {
+            Ok(taken) => log::info!("{}", if taken { "the other program took them" } else { "nobody took them" }),
+            Err(e) => self.complain(e),
         }
         self.ctx.request_repaint();
     }

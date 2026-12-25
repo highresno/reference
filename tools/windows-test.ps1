@@ -18,7 +18,8 @@ public static class W {
   public static void Drag(int x0, int y0, int x1, int y1) {
     Move(x0, y0); Thread.Sleep(400); Down(); Thread.Sleep(200);
     for (int i = 1; i <= 25; i++) { Move(x0 + (x1 - x0) * i / 25, y0 + (y1 - y0) * i / 25); Thread.Sleep(40); }
-    Thread.Sleep(500); Up(); Thread.Sleep(1500);
+    // a hand waits for the other program to show that it will take it
+    for (int i = 0; i < 40; i++) { Move(x1 + i % 2, y1); Thread.Sleep(50); } Up(); Thread.Sleep(1500);
   }
 }
 public class Other : Form {
@@ -87,6 +88,7 @@ $form = New-Object Other(, [string[]]@($svg))
 [Go]::Drags($form, $h, $Out)
 $log = Get-Content "$env:REFERENCE_DATA\log.txt" -Raw
 Expect ($log -match 'added 1 items') 'a file dragged in from another program'
+$log -split "`n" | Select-Object -Last 12
 "dragged out: $($form.Got -join ', ') as $($form.Kinds -join ', ')"
 Expect ($form.Got.Count -eq 1 -and (Test-Path $form.Got[0]) -and $form.Got[0].EndsWith('.svg') -and ((Get-FileHash $form.Got[0]).Hash -eq (Get-FileHash $svg).Hash)) 'the same SVG file dragged out to another program'
 $p.CloseMainWindow() | Out-Null
