@@ -105,26 +105,26 @@ pub fn icon_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
 }
 
-/// Lucide.
+/// Hugeicons. `tools/icons.py` makes the font, in this order.
 pub mod icon {
-    pub const PIN: char = '\u{e259}';
-    pub const CLOSE: char = '\u{e1b2}';
-    pub const MINIMIZE: char = '\u{e11c}';
-    pub const MAXIMIZE: char = '\u{e167}';
-    pub const PANEL: char = '\u{e431}';
-    pub const SEARCH: char = '\u{e151}';
-    pub const IMAGE: char = '\u{e0f6}';
-    pub const FILM: char = '\u{e0d0}';
-    pub const VECTOR: char = '\u{e4b3}';
-    pub const SUN: char = '\u{e178}';
-    pub const MOON: char = '\u{e11e}';
-    pub const FILE: char = '\u{e0c0}';
-    pub const OPACITY: char = '\u{e59c}';
-    pub const SOLO: char = '\u{e29e}';
-    pub const FOLDER: char = '\u{e0d7}';
-    pub const DOWN: char = '\u{e06d}';
-    pub const RIGHT: char = '\u{e06f}';
-    pub const PLAY: char = '\u{e13c}';
+    pub const PIN: char = '\u{e000}';
+    pub const CLOSE: char = '\u{e001}';
+    pub const MINIMIZE: char = '\u{e002}';
+    pub const MAXIMIZE: char = '\u{e003}';
+    pub const PANEL: char = '\u{e004}';
+    pub const SEARCH: char = '\u{e005}';
+    pub const IMAGE: char = '\u{e006}';
+    pub const FILM: char = '\u{e007}';
+    pub const VECTOR: char = '\u{e008}';
+    pub const SUN: char = '\u{e009}';
+    pub const MOON: char = '\u{e00a}';
+    pub const FILE: char = '\u{e00b}';
+    pub const OPACITY: char = '\u{e00c}';
+    pub const SOLO: char = '\u{e00d}';
+    pub const FOLDER: char = '\u{e00e}';
+    pub const DOWN: char = '\u{e00f}';
+    pub const RIGHT: char = '\u{e010}';
+    pub const PLAY: char = '\u{e011}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {
@@ -139,7 +139,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     add("geist", include_bytes!("../assets/fonts/Geist-Regular.ttf"), &[FontFamily::Proportional]);
     add("geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf"), &[medium.clone()]);
     add("geist-mono", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"), &[FontFamily::Monospace]);
-    add("lucide", include_bytes!("../assets/fonts/lucide.ttf"), &[FontFamily::Name("icons".into())]);
+    add("hugeicons", include_bytes!("../assets/fonts/hugeicons.ttf"), &[FontFamily::Name("icons".into())]);
     // anything Geist lacks
     for family in [medium.clone(), FontFamily::Monospace] {
         f.families.entry(family).or_default().push("geist".into());
