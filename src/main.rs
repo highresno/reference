@@ -7,14 +7,19 @@ mod board;
 mod camera;
 mod canvas;
 mod chrome;
+mod doc;
+mod draw;
 mod export;
 mod gpu;
 mod import;
 mod keymap;
 mod media;
+mod notes;
 mod paths;
 mod platform;
 mod player;
+mod prefs;
+mod share;
 mod store;
 mod theme;
 mod transform;
@@ -64,7 +69,7 @@ fn main() -> eframe::Result {
         }
     }
 
-    let prefs = app::Prefs::load();
+    let prefs = prefs::Prefs::load();
     let checking = bench.is_some();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Reference")

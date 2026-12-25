@@ -1,8 +1,9 @@
 //! Everything around the canvas: the bar, the menu, search, the media panel and the dialogs.
 //! It keeps out of the way: the bar is only there while the pointer is in the window.
 
-use crate::app::{App, Doc};
+use crate::app::App;
 use crate::board::{ItemId, MediaKind};
+use crate::doc::{Doc, Next};
 use crate::keymap::{Action, COMMANDS, Chord, Keymap, command};
 use crate::theme::{self, S1, S2, S3, S4, Tokens, icon};
 use egui::{
@@ -15,7 +16,6 @@ use std::sync::atomic::Ordering;
 /// Text shown to the user that is not the name of a command.
 mod label {
     pub const DROP: &str = "Drop or paste anything";
-    pub const DROP_KINDS: &str = "Images, GIFs, video, SVG, PDF, AI";
     pub const RECENT: &str = "Recent boards";
     pub const SAVE_IN: &str = "Save in";
     pub const OTHER_FOLDER: &str = "Other folder";
@@ -27,6 +27,14 @@ mod label {
     pub const OPACITY: &str = "Window opacity";
     pub const PRESS_KEY: &str = "Press a key";
     pub const NOTHING: &str = "Nothing found";
+    pub const CLEAR_KEY: &str = "Clear";
+    pub const RESET_KEY: &str = "Reset";
+    pub const SWAP_KEYS: &str = "Swap";
+    pub const MORE: &str = "More";
+    pub const BACK: &str = "Back";
+    pub const COPYING: &str = "Copying";
+    pub const PREPARING: &str = "Getting the files ready";
+    pub const PICK_FOLDER: &str = "Pick a folder";
     pub const NEVER_SAVED: &str = "Not saved yet";
     pub const RESET_KEYS: &str = "Reset all";
     pub const KEEP_OLD: &str = "is already there. Save again to replace it";
@@ -41,12 +49,19 @@ enum Filter {
 }
 
 enum Popup {
-    Menu { at: Pos2, new: bool },
+    Menu { at: Pos2, more: bool, new: bool },
     Search { text: String, pick: usize, new: bool },
     Save { name: String, folder: Option<PathBuf>, folders: Vec<PathBuf>, warned: bool, new: bool },
     Name { text: String, new: bool },
-    Keys { waiting: Option<&'static str>, message: String },
+    Keys { waiting: Option<&'static str>, taken: Option<Taken> },
     Opacity { at: Pos2, new: bool },
+}
+
+/// A key that was pressed for one command but belongs to another.
+struct Taken {
+    id: &'static str,
+    key: Chord,
+    by: Action,
 }
 
 pub struct Chrome {
@@ -70,7 +85,7 @@ impl Chrome {
         self.popup.is_some()
     }
     pub fn open_menu(&mut self, at: Pos2) {
-        self.popup = Some(Popup::Menu { at, new: true });
+        self.popup = Some(Popup::Menu { at, more: false, new: true });
     }
     pub fn ask_search(&mut self) {
         self.popup = Some(Popup::Search { text: String::new(), pick: 0, new: true });
@@ -79,20 +94,25 @@ impl Chrome {
         self.popup = Some(Popup::Name { text, new: true });
     }
     pub fn ask_keys(&mut self) {
-        self.popup = Some(Popup::Keys { waiting: None, message: String::new() });
+        self.popup = Some(Popup::Keys { waiting: None, taken: None });
     }
-    pub fn ask_save(&mut self, doc: &Doc, mut folders: Vec<PathBuf>) {
+    pub fn ask_opacity(&mut self, at: Pos2) {
+        self.popup = Some(Popup::Opacity { at, new: true });
+    }
+    /// `own` folders belong to what is on this board, `others` were used before.
+    pub fn ask_save(&mut self, doc: &Doc, (mut own, others): (Vec<PathBuf>, Vec<PathBuf>)) {
         if let Some(d) = doc.path.as_ref().and_then(|p| p.parent()) {
-            folders.retain(|f| f != d);
-            folders.insert(0, d.into());
+            own.retain(|f| f != d);
+            own.insert(0, d.into());
         }
-        let folder = folders.first().cloned();
+        // never another customer's folder by itself: with nothing of this board's own, the user picks
+        let dull = [dirs::document_dir(), dirs::home_dir()];
+        let folder = own.first().or(others.first().filter(|o| others.len() == 1 && dull.iter().flatten().any(|d| d == *o))).cloned();
+        let folders: Vec<PathBuf> = own.into_iter().chain(others.into_iter().filter(|o| doc.path.as_ref().and_then(|p| p.parent()) != Some(o))).collect();
         let name = match (&doc.path, &folder) {
             (Some(_), _) => doc.name(),
             // the board is named after the project it lies in
-            (None, Some(f)) if ![dirs::document_dir(), dirs::home_dir()].iter().flatten().any(|d| d == f) => {
-                format!("{} references", f.file_name().unwrap_or_default().to_string_lossy()).trim().to_string()
-            }
+            (None, Some(f)) if !dull.iter().flatten().any(|d| d == f) => format!("{} references", f.file_name().unwrap_or_default().to_string_lossy()).trim().to_string(),
             _ => "References".into(),
         };
         self.popup = Some(Popup::Save { name, folder, folders, warned: false, new: true });
@@ -173,10 +193,12 @@ impl App {
         if self.doc.board.items().is_empty() && self.imports.is_empty() {
             self.start_screen(ui, area, t);
         }
-        if self.prefs.panel {
+        if self.prefs.panel && !self.clean {
             self.panel(area, t);
         }
-        self.bar(area, t);
+        if !self.clean || self.chrome.modal() {
+            self.bar(area, t);
+        }
         self.popups(area, t);
         self.toasts_ui(area, t);
         if self.drop_over {
@@ -191,7 +213,10 @@ impl App {
     // ---------- the bar ----------
 
     fn bar(&mut self, area: Rect, t: &'static Tokens) {
-        let inside = self.ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| area.contains(p)));
+        // in a small window the picture needs the room: only near the top there
+        let small = area.width() < 420.0 || area.height() < 320.0;
+        let zone = if small { Rect::from_min_size(area.min, vec2(area.width(), theme::BAR + S4)) } else { area };
+        let inside = self.ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| zone.contains(p)));
         let calm = matches!(self.canvas.gesture, crate::canvas::Gesture::None);
         let shown = self.ctx.animate_bool_with_time(Id::unique("bar"), inside && calm || self.chrome.modal() || self.doc.board.items().is_empty(), theme::FADE_TIME);
         if shown <= 0.0 {
@@ -221,7 +246,7 @@ impl App {
             if icon_button(&mut right, t, icon::MAXIMIZE, if maximized { "Restore" } else { "Maximize" }, &self.keymap.label(Action::Maximize), false).clicked() {
                 run = Some(Action::Maximize);
             }
-            if icon_button(&mut right, t, icon::MINIMIZE, "Minimize", "", false).clicked() {
+            if area.width() >= 200.0 && icon_button(&mut right, t, icon::MINIMIZE, "Minimize", "", false).clicked() {
                 self.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
             right.add_space(S2);
@@ -240,8 +265,11 @@ impl App {
                     self.chrome.popup = Some(Popup::Opacity { at: o.rect.left_bottom(), new: true });
                 }
             }
-            if icon_button(&mut right, t, icon::PIN, "Always on top", "", self.prefs.on_top).clicked() {
+            if area.width() >= 200.0 && icon_button(&mut right, t, icon::PIN, "Always on top", "", self.prefs.on_top).clicked() {
                 run = Some(Action::OnTop);
+            }
+            if self.solo.is_some() && icon_button(&mut right, t, icon::SOLO, "End solo", &self.keymap.label(Action::Solo), true).clicked() {
+                self.end_solo();
             }
             let room = right.available_rect_before_wrap();
             let name = self.doc.name();
@@ -277,36 +305,40 @@ impl App {
         let mut resume = None;
         let width = (area.width() - 2.0 * S4).min(360.0);
         let lists = area.height() > 260.0 && area.width() > 220.0;
-        let count = if lists { self.left_behind.len().min(4) + self.prefs.recent.len().min(6) } else { 0 };
+        // what was never saved is always there to pick, however many
+        let count = if lists || !self.left_behind.is_empty() { self.left_behind.len() + self.prefs.recent.len().min(6) } else { 0 };
         let height = 72.0 + if count > 0 { 44.0 + count as f32 * (theme::CONTROL + S1) } else { 0.0 };
         let top = (area.center().y - height / 2.0).max(area.min.y + theme::BAR + S2);
+        let search = format!("{}  {}", command(Action::Search).name, self.keymap.label(Action::Search));
         let rect = Rect::from_min_size(pos2(area.center().x - width / 2.0, top), vec2(width, (area.max.y - top).max(0.0)));
         let p = ui.painter().clone();
         p.text(pos2(area.center().x, top + 12.0), Align2::CENTER_CENTER, label::DROP, theme::medium(theme::TEXT_LG), t.text);
-        p.text(pos2(area.center().x, top + 36.0), Align2::CENTER_CENTER, label::DROP_KINDS, theme::sans(theme::TEXT_SM), t.muted);
+        p.text(pos2(area.center().x, top + 36.0), Align2::CENTER_CENTER, search, theme::sans(theme::TEXT_SM), t.muted);
         if count == 0 {
             return;
         }
         let mut list = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.min.x, top + 72.0), rect.max)));
         list.label(RichText::new(label::RECENT).font(theme::sans(theme::TEXT_SM)).color(t.muted));
-        for (n, r) in self.left_behind.iter().enumerate().take(4) {
-            let name = r.project.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "Unsaved board".to_string(), |s| s.to_string_lossy().into_owned());
-            let word = if r.items == 1 { "item" } else { "items" };
-            if row(&mut list, t, &name, &format!("{} {word}, not saved", r.items), true, false).clicked() {
-                resume = Some(n);
+        ScrollArea::vertical().auto_shrink(false).show(&mut list, |list| {
+            for r in &self.left_behind {
+                let name = r.project.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "Unsaved board".to_string(), |s| s.to_string_lossy().into_owned());
+                let word = if r.items == 1 { "item" } else { "items" };
+                if row(list, t, &name, &format!("{} {word}, {}, not saved", r.items, ago(r.modified)), true, false).clicked() {
+                    resume = Some(r.work.clone());
+                }
             }
-        }
-        for path in self.prefs.recent.iter().take(6) {
-            let folder = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
-            if row(&mut list, t, &path.file_stem().unwrap_or_default().to_string_lossy(), &folder, true, false).on_hover_text(path.display().to_string()).clicked() {
-                open = Some(path.clone());
+            for path in self.prefs.recent.iter().take(6) {
+                let folder = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+                if row(list, t, &path.file_stem().unwrap_or_default().to_string_lossy(), &folder, true, false).on_hover_text(path.display().to_string()).clicked() {
+                    open = Some(path.clone());
+                }
             }
-        }
-        if let Some(n) = resume {
-            self.resume(n);
+        });
+        if let Some(work) = resume {
+            self.go(Next::Resume(work));
         }
         if let Some(path) = open {
-            self.open(&path);
+            self.go(Next::Open(path));
         }
     }
 
@@ -376,6 +408,11 @@ impl App {
                             if let Some(id) = self.doc.pictures.get(m, cell * k, 1e7).filter(|_| m.kind != MediaKind::File) {
                                 let s = vec2(m.width, m.height);
                                 let s = s * ((tile.width() - 8.0) / s.x).min((tile.height() - 8.0) / s.y);
+                                if let Some(tone) = self.doc.pictures.tone(&m.hash)
+                                    && if t.dark { tone < 0.22 } else { tone > 0.85 }
+                                {
+                                    ui.painter().rect_filled(tile, theme::RADIUS, t.plate);
+                                }
                                 let mut mesh = Mesh::with_texture(id);
                                 mesh.add_rect_with_uv(Rect::from_center_size(tile.center(), s), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
                                 ui.painter().add(Shape::mesh(mesh));
@@ -401,8 +438,8 @@ impl App {
 
                             let held = self.ctx.input(|i| i.modifiers);
                             if response.clicked() {
-                                self.doc.board.select(Some(item.id), held.command || held.shift);
-                                if !held.command && !held.shift {
+                                self.doc.board.select(Some(item.id), held.command);
+                                if !held.command {
                                     self.focus(area, false);
                                 }
                             }
@@ -438,7 +475,7 @@ impl App {
             }
         });
         if out {
-            self.drag_out();
+            self.drag_out(None);
         }
     }
 
@@ -451,11 +488,13 @@ impl App {
         let mut run: Option<Action> = None;
         let mut keep = true;
         let (rect, new) = match &mut popup {
-            Popup::Menu { at, new } => {
+            Popup::Menu { at, more, new } => {
                 let r = Area::new(Id::unique("menu")).order(Order::Foreground).fixed_pos(*at).constrain_to(area).show(&ctx, |ui| {
                     popover(t).show(ui, |ui| {
                         ui.set_width(224.0);
-                        ScrollArea::vertical().max_height(area.height() - 24.0).show(ui, |ui| run = self.menu(ui, t));
+                        let high = area.height() - 24.0;
+                        ui.set_max_height(high);
+                        ScrollArea::vertical().max_height(high).show(ui, |ui| run = self.menu(ui, t, more));
                     })
                 });
                 if run.is_some() {
@@ -494,6 +533,9 @@ impl App {
                 let r = Area::new(Id::unique("search")).order(Order::Foreground).fixed_pos(at).constrain_to(area).show(&ctx, |ui| {
                     popover(t).show(ui, |ui| {
                         ui.set_width(width - 2.0 * S1);
+                        // the room there is, not the room the last, shorter list took
+                        let high = (area.height() - theme::BAR - 80.0).clamp(60.0, 380.0);
+                        ui.set_max_height(high + 60.0);
                         let f = field(ui, text, label::SEARCH_HINT, f32::INFINITY);
                         f.request_focus();
                         if f.changed() {
@@ -511,7 +553,7 @@ impl App {
                         if found.is_empty() {
                             row(ui, t, label::NOTHING, "", false, false);
                         }
-                        ScrollArea::vertical().max_height((area.height() - theme::BAR - 80.0).clamp(60.0, 380.0)).show(ui, |ui| {
+                        ScrollArea::vertical().max_height(high).show(ui, |ui| {
                             for (n, hit) in found.iter().enumerate() {
                                 let r = row(ui, t, &hit.name, &hit.detail, hit.enabled, n == *pick);
                                 if n == *pick && (up || down) {
@@ -535,7 +577,7 @@ impl App {
                         keep = false;
                     }
                     Some(Found::Board(p)) => {
-                        self.open(&p);
+                        self.go(Next::Open(p));
                         keep = false;
                     }
                     None => {}
@@ -544,7 +586,7 @@ impl App {
             }
             Popup::Name { text, new } => {
                 let mut done = false;
-                let r = dialog(&ctx, area, t, 300.0, |ui| {
+                let r = dialog(&ctx, area, t, 300.0, false, |ui| {
                     ui.label(RichText::new(label::RENAME).font(theme::medium(theme::TEXT_LG)));
                     let f = field(ui, text, "", f32::INFINITY);
                     if *new {
@@ -566,7 +608,7 @@ impl App {
             }
             Popup::Save { name, folder, folders, warned, new } => {
                 let mut done = false;
-                let r = dialog(&ctx, area, t, 400.0, |ui| {
+                let r = dialog(&ctx, area, t, 400.0, false, |ui| {
                     ui.label(RichText::new(label::SAVE).font(theme::medium(theme::TEXT_LG)));
                     let f = field(ui, name, "", f32::INFINITY);
                     if *new {
@@ -611,6 +653,9 @@ impl App {
                         keep = !button(ui, t, label::CANCEL, false).clicked();
                     });
                 });
+                if done && folder.is_none() {
+                    *folder = rfd::FileDialog::new().set_title(label::PICK_FOLDER).pick_folder();
+                }
                 if done
                     && let Some(f) = folder
                     && !name.trim().is_empty()
@@ -625,8 +670,8 @@ impl App {
                 }
                 (r, new)
             }
-            Popup::Keys { waiting, message } => {
-                let r = self.keys_dialog(&ctx, area, t, waiting, message);
+            Popup::Keys { waiting, taken } => {
+                let r = self.keys_dialog(&ctx, area, t, waiting, taken);
                 // Esc while waiting for a key means that key is not wanted
                 if escape && waiting.is_some() {
                     *waiting = None;
@@ -646,37 +691,53 @@ impl App {
         }
     }
 
-    fn menu(&self, ui: &mut Ui, t: &Tokens) -> Option<Action> {
+    fn menu(&self, ui: &mut Ui, t: &Tokens, more: &mut bool) -> Option<Action> {
         use Action::*;
-        let board: &[&[Action]] =
-            &[&[Paste, Import, Note], &[FrameAll, Arrange, SelectAll, SelectVectors], &[Panel, OnTop, ClickThrough, Theme], &[New, Open, Save, SaveAs], &[Search, Keys]];
-        let item: &[&[Action]] = &[
-            &[Copy, CopyImage, CopyFile, Cut],
-            &[Focus, Solo, Crop, ResetCrop],
-            &[Duplicate, Group, Ungroup, Arrange, Front, Back],
-            &[MirrorX, MirrorY, ResetScale, ResetRotation],
-            &[Rename, Reveal, OpenLink],
-            &[Delete],
+        let board: &[&[Action]] = &[
+            &[Paste, Import, Note],
+            &[FrameAll, Arrange, SelectAll, SelectVectors],
+            &[Panel, OnTop, Opacity, CleanView, ClickThrough, Theme],
+            &[New, Open, Save, SaveAs],
+            &[Search, Keys],
         ];
+        let item: &[&[Action]] = &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
+        let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
         let selected: Vec<_> = self.doc.board.selected().collect();
-        for (n, part) in if selected.is_empty() { board } else { item }.iter().enumerate() {
+        if *more && row(ui, t, label::BACK, "", true, false).clicked() {
+            *more = false;
+        }
+        let parts = if selected.is_empty() {
+            board
+        } else if *more {
+            rest
+        } else {
+            item
+        };
+        // what can't matter here is left out
+        let fits = |a: &Action| match a {
+            Ungroup => selected.iter().any(|i| i.group != 0),
+            Group | Arrange | SameHeight if !selected.is_empty() => selected.len() > 1,
+            CopyOutlines => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| m.ext.starts_with("svg")),
+            Relink => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| self.doc.store.missing(&m)),
+            Arrange | SelectAll | FrameAll | SelectVectors | SaveAs => !self.doc.board.items().is_empty(),
+            ResetCrop => selected.iter().any(|i| i.cropped()),
+            ResetRotation => selected.iter().any(|i| i.rot != 0.0),
+            OpenLink => selected.iter().any(|i| self.link_of(i).is_some()),
+            Crop | CopyImage | CopyFile | Reveal => selected.iter().any(|i| i.media().is_some()),
+            _ => true,
+        };
+        let parts: Vec<Vec<Action>> = parts.iter().map(|p| p.iter().copied().filter(|a| fits(a)).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect();
+        for (n, part) in parts.iter().enumerate() {
+            // before Delete, which stays last
+            if !selected.is_empty() && !*more && n + 1 == parts.len() && row(ui, t, label::MORE, "", true, false).clicked() {
+                *more = true;
+            }
             if n > 0 {
                 line(ui, t);
             }
-            for a in *part {
-                // what can't matter here is left out
-                let fits = match a {
-                    Ungroup => selected.iter().any(|i| i.group != 0),
-                    Group | Arrange if !selected.is_empty() => selected.len() > 1,
-                    Arrange | SelectAll | FrameAll | SelectVectors | SaveAs => !self.doc.board.items().is_empty(),
-                    ResetCrop => selected.iter().any(|i| i.cropped()),
-                    ResetRotation => selected.iter().any(|i| i.rot != 0.0),
-                    OpenLink => selected.iter().any(|i| self.doc.media(i).is_some_and(|m| m.url.is_some())),
-                    Crop | CopyImage | CopyFile | Reveal => selected.iter().any(|i| i.media().is_some()),
-                    _ => true,
-                };
-                if fits && row(ui, t, command(*a).name, &self.keymap.label(*a), true, false).clicked() {
+            for a in part {
+                if row(ui, t, command(*a).name, &self.keymap.label(*a), true, false).clicked() {
                     picked = Some(*a);
                 }
             }
@@ -712,8 +773,10 @@ impl App {
         out
     }
 
-    fn keys_dialog(&mut self, ctx: &egui::Context, area: Rect, t: &'static Tokens, waiting: &mut Option<&'static str>, message: &mut String) -> Rect {
-        let mut change: Option<(&'static str, String)> = None;
+    fn keys_dialog(&mut self, ctx: &egui::Context, area: Rect, t: &'static Tokens, waiting: &mut Option<&'static str>, taken: &mut Option<Taken>) -> Rect {
+        // None = back to the default
+        let mut change: Vec<(&'static str, Option<String>)> = vec![];
+        let mut reset = false;
         if let Some(id) = *waiting {
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
@@ -724,38 +787,57 @@ impl App {
             if let Some(chord) = pressed {
                 match self.keymap.action(chord) {
                     // never two actions on one key, and never silently
-                    Some(a) if command(a).id != id => *message = format!("{} is already {}", chord.label(), command(a).name),
+                    Some(a) if command(a).id != id => *taken = Some(Taken { id, key: chord, by: a }),
                     _ => {
-                        change = Some((id, chord.text()));
-                        message.clear();
+                        change.push((id, Some(chord.text())));
+                        *taken = None;
                     }
                 }
                 *waiting = None;
             }
         }
-        let rect = dialog(ctx, area, t, 420.0, |ui| {
+        let rect = dialog(ctx, area, t, 420.0, true, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(command(Action::Keys).name).font(theme::medium(theme::TEXT_LG)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.prefs.keys.0.is_empty() && button(ui, t, label::RESET_KEYS, false).clicked() {
-                        self.prefs.keys.0.clear();
-                        change = Some(("", String::new()));
+                        reset = true;
                     }
                 });
             });
-            if !message.is_empty() {
-                ui.label(RichText::new(&*message).font(theme::sans(theme::TEXT_SM)).color(t.danger));
+            if let Some(x) = &*taken {
+                let mut swap = false;
+                ui.horizontal(|ui| {
+                    let text = format!("{} is already {}", x.key.label(), command(x.by).name);
+                    ui.label(RichText::new(text).font(theme::sans(theme::TEXT_SM)).color(t.danger));
+                    swap = button(ui, t, label::SWAP_KEYS, false).clicked();
+                });
+                if swap {
+                    let old = COMMANDS.iter().find(|c| c.id == x.id).and_then(|c| self.keymap.key_of(c.action)).map(Chord::text).unwrap_or_default();
+                    change = vec![(command(x.by).id, Some(old)), (x.id, Some(x.key.text()))];
+                    *taken = None;
+                }
             }
-            ScrollArea::vertical().max_height((area.height() - 160.0).clamp(80.0, 460.0)).show(ui, |ui| {
+            let high = (area.height() - 130.0).clamp(60.0, 460.0);
+            ScrollArea::vertical().max_height(high).show(ui, |ui| {
                 for c in COMMANDS {
                     let key = if *waiting == Some(c.id) { label::PRESS_KEY.to_string() } else { self.keymap.label(c.action) };
                     let r = row(ui, t, c.name, &key, true, *waiting == Some(c.id));
                     if r.clicked() {
                         *waiting = Some(c.id);
-                        message.clear();
+                        *taken = None;
                     }
-                    if r.secondary_clicked() {
-                        change = Some((c.id, String::new()));
+                    if *waiting == Some(c.id) {
+                        ui.horizontal(|ui| {
+                            if !self.keymap.label(c.action).is_empty() && button(ui, t, label::CLEAR_KEY, false).clicked() {
+                                change.push((c.id, Some(String::new())));
+                                *waiting = None;
+                            }
+                            if self.prefs.keys.0.contains_key(c.id) && button(ui, t, label::RESET_KEY, false).clicked() {
+                                change.push((c.id, None));
+                                *waiting = None;
+                            }
+                        });
                     }
                 }
                 line(ui, t);
@@ -764,9 +846,17 @@ impl App {
                 }
             });
         });
-        if let Some((id, key)) = change {
-            if !id.is_empty() {
-                self.prefs.keys.0.insert(id.into(), key);
+        if reset {
+            self.prefs.keys.0.clear();
+        }
+        if reset || !change.is_empty() {
+            for (id, key) in change {
+                let standard = COMMANDS.iter().find(|c| c.id == id).map(|c| c.key);
+                match key {
+                    Some(k) if Some(k.as_str()) != standard => _ = self.prefs.keys.0.insert(id.into(), k),
+                    // its own key again, unless another command has taken it meanwhile
+                    _ => _ = self.prefs.keys.0.remove(id),
+                }
             }
             self.keymap = Keymap::new(&self.prefs.keys);
             self.prefs.save();
@@ -782,6 +872,12 @@ impl App {
         let p = self.ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("toasts")));
         let mut y = area.max.y - S4;
         let mut lines: Vec<(String, bool)> = self.toasts.iter().map(|x| (x.text.clone(), x.bad)).collect();
+        if self.copying.is_some() {
+            lines.push((label::COPYING.into(), false));
+        }
+        if self.outgoing.is_some() {
+            lines.push((label::PREPARING.into(), false));
+        }
         for i in &self.imports {
             let (done, total) = (i.done.load(Ordering::Relaxed), i.total.load(Ordering::Relaxed));
             lines.push((if total > 1 { format!("Adding {done} of {total}") } else { "Adding".into() }, false));
@@ -826,7 +922,7 @@ impl App {
 
 const MOUSE: &[(&str, &str)] = &[
     ("Zoom", "Wheel"),
-    ("Pan", "Middle drag, Space + drag"),
+    ("Pan", "Middle drag"),
     ("Pan sideways", "Ctrl + wheel"),
     ("Pan up and down", "Shift + wheel"),
     ("Zoom by dragging", "Ctrl + middle drag"),
@@ -856,7 +952,19 @@ pub fn panel_width(area: Rect) -> f32 {
     theme::PANEL.min(area.width() * 0.75)
 }
 
-fn dialog(ctx: &egui::Context, area: Rect, t: &Tokens, width: f32, add: impl FnOnce(&mut Ui)) -> Rect {
+/// How long since, in the coarsest unit that says something.
+fn ago(then: std::time::SystemTime) -> String {
+    let minutes = then.elapsed().map_or(0, |d| d.as_secs() / 60);
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        1440..2880 => "yesterday".into(),
+        _ => format!("{} days ago", minutes / 1440),
+    }
+}
+
+fn dialog(ctx: &egui::Context, area: Rect, t: &Tokens, width: f32, scrolls: bool, add: impl FnOnce(&mut Ui)) -> Rect {
     let width = (area.width() - 2.0 * S3).min(width);
     Area::new(Id::unique(("dialog", width as i32)))
         .order(Order::Foreground)
@@ -866,7 +974,14 @@ fn dialog(ctx: &egui::Context, area: Rect, t: &Tokens, width: f32, add: impl FnO
         .show(ctx, |ui| {
             popover(t).inner_margin(S3).show(ui, |ui| {
                 ui.set_width(width - 2.0 * S3);
-                add(ui);
+                // in a very small window everything can still be reached
+                let high = area.height() - 2.0 * S3 - S4;
+                ui.set_max_height(high);
+                if scrolls {
+                    add(ui); // it has a list of its own that does
+                } else {
+                    ScrollArea::vertical().max_height(high).show(ui, add);
+                }
             })
         })
         .response

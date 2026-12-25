@@ -1,6 +1,6 @@
 //! Reading media: what a file is, and its picture at a given size.
 
-use crate::board::{Media, MediaKind};
+use crate::board::{Item, Media, MediaKind};
 use crate::paths;
 use crate::store::{Result, Store};
 use fast_image_resize as fir;
@@ -8,7 +8,7 @@ use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -29,7 +29,7 @@ pub const VECTOR_MAX: u32 = 8192;
 
 const VIDEO: &[&str] = &["mp4", "mov", "webm", "mkv", "avi", "m4v", "wmv", "mpg", "mpeg", "mxf", "ts", "m2ts", "flv", "ogv", "3gp", "gifv"];
 /// Still pictures the bundled ffmpeg reads for us.
-const VIA_FFMPEG: &[&str] = &["avif", "heic", "heif", "jxl", "psd", "jp2", "dpx", "jfif"];
+const VIA_FFMPEG: &[&str] = &["avif", "heic", "heif", "jxl", "psd", "jp2", "dpx"];
 
 // ---------- what is it ----------
 
@@ -92,6 +92,26 @@ fn is_animated(bytes: &[u8], ext: &str) -> bool {
     }
 }
 
+/// What a file is known by. An Illustrator file and a PDF can be the same bytes, but not the same file.
+pub fn hash(bytes: &[u8], ext: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(bytes);
+    if ext == "ai" {
+        h.update(b"ai");
+    }
+    h.finalize().to_hex().to_string()
+}
+
+/// How long an animation lasts and how many pictures it has.
+fn length(bytes: &[u8]) -> (f64, f64) {
+    let (mut time, mut n) = (0.0, 0.0);
+    for f in frames(bytes).into_iter().flatten().map_while(|f| f.ok()) {
+        time += delay(&f).as_secs_f64();
+        n += 1.0;
+    }
+    if time > 0.0 { (time, n / time) } else { (0.0, 0.0) }
+}
+
 /// Find out what `bytes` is. `path` is set when it lies on this computer.
 pub fn identify(bytes: &[u8], name: &str, path: Option<&Path>) -> Result<Media> {
     if bytes.is_empty() {
@@ -100,7 +120,7 @@ pub fn identify(bytes: &[u8], name: &str, path: Option<&Path>) -> Result<Media> 
     let ext = extension_of(bytes, name);
     let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut m = Media {
-        hash: blake3::hash(bytes).to_hex().to_string(),
+        hash: hash(bytes, &ext),
         name: paths::safe_name(&if ext.is_empty() { stem } else { format!("{stem}.{ext}") }),
         kind: MediaKind::File,
         width: 512.0,
@@ -108,6 +128,7 @@ pub fn identify(bytes: &[u8], name: &str, path: Option<&Path>) -> Result<Media> 
         bytes: bytes.len() as u64,
         alpha: false,
         linked: None,
+        source: None,
         url: None,
         duration: 0.0,
         fps: 0.0,
@@ -131,7 +152,11 @@ pub fn identify(bytes: &[u8], name: &str, path: Option<&Path>) -> Result<Media> 
         _ => {
             if let Ok((w, h, alpha)) = image_size(bytes) {
                 (m.width, m.height, m.alpha) = (w as f32, h as f32, alpha);
-                m.kind = if is_animated(bytes, &m.ext) { MediaKind::Animation } else { MediaKind::Image };
+                m.kind = MediaKind::Image;
+                if is_animated(bytes, &m.ext) {
+                    m.kind = MediaKind::Animation;
+                    (m.duration, m.fps) = length(bytes);
+                }
             } else if VIA_FFMPEG.contains(&m.ext.as_str()) {
                 let img = still_with_ffmpeg(Temp::of(bytes, &m, path)?.path(), None, 0.0)?;
                 (m.width, m.height, m.kind) = (img.width() as f32, img.height() as f32, MediaKind::Image);
@@ -239,6 +264,29 @@ pub fn premultiply(rgba: &mut [u8]) {
     }
 }
 
+pub fn unmultiply(rgba: &mut [u8]) {
+    for c in rgba.as_chunks_mut::<4>().0 {
+        let a = u32::from(c[3]);
+        if a > 0 && a < 255 {
+            for v in &mut c[..3] {
+                *v = ((u32::from(*v) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// How light it is on average where it can be seen, 0..1. None when it covers everything behind it.
+pub fn tone(p: &Pixels) -> Option<f32> {
+    let step = (p.rgba.len() / 4 / 4096).max(1);
+    let (mut light, mut seen, mut n) = (0u64, 0u64, 0u64);
+    for c in p.rgba.as_chunks::<4>().0.iter().step_by(step) {
+        light += u64::from(c[0]) * 2 + u64::from(c[1]) * 7 + u64::from(c[2]);
+        seen += u64::from(c[3]);
+        n += 1;
+    }
+    (seen > 0 && seen < n * 255 * 9 / 10).then(|| light as f32 / 10.0 / seen as f32)
+}
+
 pub fn resize(p: &Pixels, w: u32, h: u32, filter: fir::FilterType) -> Result<Pixels> {
     if (p.width, p.height) == (w, h) {
         return Ok(Pixels { width: w, height: h, rgba: p.rgba.clone() });
@@ -277,6 +325,27 @@ fn write_cache(p: &Pixels, media: &Media, side: u32) {
     }
 }
 
+/// Decoding many huge originals at once would fill the memory: they wait for each other.
+struct Room(u64);
+static IN_USE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+const ROOM: u64 = 1200 << 20;
+impl Room {
+    fn take(bytes: u64) -> Self {
+        let mut used = IN_USE.0.lock().unwrap_or_else(|e| e.into_inner());
+        while *used > 0 && *used + bytes > ROOM {
+            used = IN_USE.1.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used += bytes;
+        Self(bytes)
+    }
+}
+impl Drop for Room {
+    fn drop(&mut self) {
+        *IN_USE.0.lock().unwrap_or_else(|e| e.into_inner()) -= self.0;
+        IN_USE.1.notify_all();
+    }
+}
+
 /// The picture of `media`, about `side` pixels on its longest side (never larger than the original,
 /// except for vector files, which are drawn at that size).
 pub fn picture(store: &Store, media: &Media, side: u32) -> Result<Pixels> {
@@ -295,6 +364,8 @@ pub fn picture(store: &Store, media: &Media, side: u32) -> Result<Pixels> {
         let (w, h) = fit(media.width, media.height, side);
         return if side == tier { Ok(p) } else { resize(&p, w, h, fir::FilterType::Box) };
     }
+    // the picture and one copy of it while it is made smaller
+    let _room = Room::take(media.width as u64 * media.height as u64 * 8);
     let img = match media.kind {
         MediaKind::Video => still_with_ffmpeg(&store.file(&media.hash)?, None, (media.duration * 0.1).min(1.0))?,
         MediaKind::Animation => first_frame(&store.bytes(&media.hash)?)?,
@@ -337,6 +408,19 @@ fn first_frame(bytes: &[u8]) -> Result<DynamicImage> {
     frames(bytes)?.next().ok_or("The animation has no pictures")?.map(|f| DynamicImage::ImageRgba8(f.into_buffer())).map_err(err)
 }
 
+/// The picture an animation shows at `at` seconds.
+pub fn frame_at(bytes: &[u8], at: f64) -> Result<RgbaImage> {
+    let (mut time, mut last) = (0.0, None);
+    for f in frames(bytes)?.map_while(|f| f.ok()) {
+        time += delay(&f).as_secs_f64();
+        last = Some(f);
+        if time > at + 1e-6 {
+            break;
+        }
+    }
+    last.map(|f| f.into_buffer()).ok_or_else(|| "The animation has no pictures".into())
+}
+
 /// Frames one at a time: an animation is never held in memory as a whole.
 pub fn frames(bytes: &[u8]) -> Result<image::Frames<'_>> {
     use image::AnimationDecoder;
@@ -365,6 +449,49 @@ fn svg_tree(bytes: &[u8]) -> Result<resvg::usvg::Tree> {
         opt.fontdb = FONTS.clone();
     }
     resvg::usvg::Tree::from_data(bytes, &opt).map_err(|e| format!("The SVG can't be read: {e}"))
+}
+
+/// The first font an SVG asks for that this computer does not have.
+pub fn missing_font(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    if !text.contains("<text") {
+        return None;
+    }
+    let general = |name: &str| ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "inherit"].contains(&name);
+    let known = |name: &str| FONTS.faces().any(|f| f.families.iter().any(|x| x.0.eq_ignore_ascii_case(name)) || f.post_script_name.eq_ignore_ascii_case(name));
+    text.split("font-family").skip(1).find_map(|t| {
+        let t = t.trim_start().strip_prefix([':', '='])?.trim_start();
+        // an attribute, or a rule in a style
+        let list = match t.chars().next()? {
+            q @ ('"' | '\'') if t[1..].contains(q) => t[1..].split(q).next()?,
+            _ => t.split([';', '}', '"', '<']).next()?,
+        };
+        let names: Vec<&str> = list.split(',').map(|n| n.trim().trim_matches(['"', '\''])).filter(|n| !n.is_empty()).collect();
+        // Illustrator writes the exact face first and the family after it
+        // a general name after it is a stand-in, not the font
+        (!general(names.first()?) && !names.iter().any(|n| !general(n) && known(n))).then(|| names[0].to_string())
+    })
+}
+
+/// The SVG with its text turned into shapes, so it looks the same without the font.
+pub fn outline_svg(bytes: &[u8]) -> Result<String> {
+    Ok(svg_tree(bytes)?.to_string(&resvg::usvg::WriteOptions::default()))
+}
+
+/// The part of an SVG an item shows, mirrored as it is. Still a vector.
+pub fn cut_svg(bytes: &[u8], item: &Item) -> Result<String> {
+    let tree = svg_tree(bytes)?;
+    let (w, h) = (tree.size().width(), tree.size().height());
+    let c = item.crop;
+    let (x, y, cw, ch) = (c[0] * w, c[1] * h, (c[2] - c[0]) * w, (c[3] - c[1]) * h);
+    let (fx, fy) = (if item.sx < 0.0 { -1 } else { 1 }, if item.sy < 0.0 { -1 } else { 1 });
+    // mirrored around the middle of what is seen
+    let (dx, dy) = (if fx < 0 { 2.0 * x + cw } else { 0.0 }, if fy < 0 { 2.0 * y + ch } else { 0.0 });
+    let inner = tree.to_string(&resvg::usvg::WriteOptions { preserve_text: true, ..Default::default() });
+    let inner = inner.find("<svg").map_or(&inner[..], |at| &inner[at..]);
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{cw}\" height=\"{ch}\" viewBox=\"{x} {y} {cw} {ch}\"><g transform=\"matrix({fx} 0 0 {fy} {dx} {dy})\">{inner}</g></svg>"
+    ))
 }
 
 pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -506,10 +633,53 @@ pub fn still_with_ffmpeg(path: &Path, size: Option<(u32, u32)>, at: f64) -> Resu
     image::load_from_memory(&out.stdout).map_err(err)
 }
 
+/// The part of a video or GIF an item shows, mirrored as it is, as a new file.
+pub fn cut_video(path: &Path, item: &Item, to: &Path) -> Result<()> {
+    let c = item.crop;
+    let gif = to.extension().is_some_and(|e| e == "gif");
+    // video is stored in steps of two pixels
+    let step = if gif { 1 } else { 2 };
+    let mut filter = format!("scale=iw*sar:ih,setsar=1,crop=trunc(iw*{}/{step})*{step}:trunc(ih*{}/{step})*{step}:iw*{}:ih*{}", c[2] - c[0], c[3] - c[1], c[0], c[1]);
+    if item.sx < 0.0 {
+        filter += ",hflip";
+    }
+    if item.sy < 0.0 {
+        filter += ",vflip";
+    }
+    if gif {
+        filter += ",split[a][b];[a]palettegen=reserve_transparent=1[p];[b][p]paletteuse";
+    }
+    let part = to.with_extension(format!("{:?}.{}", std::thread::current().id(), if gif { "gif" } else { "mp4" }));
+    // what the ffmpeg beside the app has: Windows' own encoder there, x264 on Linux
+    let ways: &[&[&str]] =
+        if gif { &[&[]] } else { &[&["-c:v", "libx264", "-crf", "14", "-pix_fmt", "yuv420p"], &["-c:v", "h264_mf", "-b:v", "40M"], &["-c:v", "mpeg4", "-q:v", "2"]] };
+    let mut last = String::new();
+    for way in ways {
+        let mut cmd = ffmpeg();
+        cmd.args(["-y", "-loglevel", "error"]);
+        input(&mut cmd, path);
+        cmd.args(["-vf", &filter]).args(*way);
+        if !gif {
+            cmd.args(["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]);
+        }
+        let out = cmd.arg(&part).output().map_err(|e| format!("ffmpeg is missing ({e})"))?;
+        if out.status.success() {
+            return std::fs::rename(&part, to).map_err(err);
+        }
+        last = String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("The video could not be cut").to_string();
+        let _ = std::fs::remove_file(&part);
+    }
+    Err(last)
+}
+
 /// Raw RGBA frames from `at` seconds on, paced by whoever reads them.
-pub fn video_stream(path: &Path, w: u32, h: u32, at: f64, fps: f64) -> Result<Child> {
+pub fn video_stream(path: &Path, w: u32, h: u32, at: f64, fps: f64, large: bool) -> Result<Child> {
     let mut c = ffmpeg();
     c.args(["-loglevel", "error", "-threads", "2"]);
+    if large {
+        // worth waking the graphics card for; ffmpeg goes on without it where it can't
+        c.args(["-hwaccel", "auto"]);
+    }
     if at > 0.0 {
         c.args(["-ss", &format!("{at:.3}")]);
     }
@@ -558,6 +728,48 @@ mod tests {
         let eps = identify(b"%!PS-Adobe-3.0 EPSF-3.0\n", "logo.eps", None).unwrap();
         assert_eq!(eps.kind, MediaKind::File);
         assert!(identify(b"", "x.png", None).is_err());
+    }
+
+    #[test]
+    fn the_same_bytes_as_ai_and_pdf_are_two_files() {
+        let pdf = svg_to_pdf(SVG).unwrap();
+        assert_ne!(identify(&pdf, "a.ai", None).unwrap().hash, identify(&pdf, "a.pdf", None).unwrap().hash);
+    }
+
+    #[test]
+    fn a_missing_font_is_named() {
+        let svg = |f: &str| format!("<svg xmlns='http://www.w3.org/2000/svg'><text {f}>a</text></svg>");
+        assert_eq!(missing_font(svg("font-family=\"No Such Font\"").as_bytes()).as_deref(), Some("No Such Font"));
+        assert_eq!(missing_font(svg("style=\"font-family:'No Such-Bold', No Such;font-size:9px\"").as_bytes()).as_deref(), Some("No Such-Bold"));
+        assert_eq!(missing_font(svg("font-family='sans-serif'").as_bytes()), None);
+        assert_eq!(missing_font(SVG), None);
+        // and text becomes shapes when asked
+        let text = r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30"><text y="20" font-size="20" font-family="DejaVu Sans">ab</text></svg>"#;
+        assert!(!outline_svg(text.as_bytes()).unwrap().contains("<text"));
+    }
+
+    #[test]
+    fn tone_tells_black_lines_from_white_ones() {
+        let line = |v: u8| Pixels { width: 4, height: 1, rgba: vec![v, v, v, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+        assert_eq!(tone(&line(0)), Some(0.0));
+        assert_eq!(tone(&line(255)), Some(1.0));
+        assert_eq!(tone(&Pixels { width: 1, height: 1, rgba: vec![0, 0, 0, 255] }), None);
+    }
+
+    #[test]
+    fn an_animation_knows_its_length_and_can_stop_anywhere() {
+        let mut gif = Vec::new();
+        {
+            let mut e = image::codecs::gif::GifEncoder::new(&mut gif);
+            for v in [0u8, 120, 250] {
+                let f = image::Frame::from_parts(RgbaImage::from_pixel(8, 8, image::Rgba([v, v, v, 255])), 0, 0, image::Delay::from_numer_denom_ms(200, 1));
+                e.encode_frame(f).unwrap();
+            }
+        }
+        let m = identify(&gif, "a.gif", None).unwrap();
+        assert!((m.duration - 0.6).abs() < 0.01 && (m.fps - 5.0).abs() < 0.1);
+        assert!(frame_at(&gif, 0.45).unwrap()[(0, 0)][0] > 200);
+        assert!(frame_at(&gif, 0.0).unwrap()[(0, 0)][0] < 20);
     }
 
     #[test]

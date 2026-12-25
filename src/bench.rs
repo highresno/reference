@@ -91,7 +91,10 @@ impl App {
                     kinds(MediaKind::Vector),
                     kinds(MediaKind::File)
                 ));
-                b.expect(self.doc.pictures.failed.is_empty(), &format!("every picture could be read {:?}", self.doc.pictures.failed));
+                b.expect(
+                    self.doc.pictures.failed.is_empty(),
+                    &format!("every picture could be read {:?}", self.doc.pictures.failed.values().map(|f| &f.error).collect::<Vec<_>>()),
+                );
                 b.picture(&self.ctx, "1-all");
                 b.next();
             }
@@ -151,7 +154,7 @@ impl App {
                 let dir = b.out.join("Project");
                 let project = if cfg!(windows) { PathBuf::from(r"C:\Work\Nike") } else { PathBuf::from("/work/Nike") };
                 self.doc.folders = vec![project.join("Refs")];
-                b.expect(self.save_folders().first() == Some(&project), "the project folder is suggested first");
+                b.expect(self.save_folders().0.first() == Some(&project), "the project folder is suggested first");
                 let path = dir.join("Board.refboard");
                 let _ = std::fs::remove_file(&path);
                 self.save_to(path);
@@ -216,7 +219,8 @@ impl App {
             else {
                 continue;
             };
-            let offer = crate::export::offer(&self.doc.store, &[item], false);
+            let pick = crate::export::Pick { media: self.doc.media(&item), item, at: 0.0 };
+            let offer = crate::export::copy(&self.doc.store, &[pick], crate::export::Form::All).map(|c| c.0);
             let written = offer.and_then(|o| platform::clipboard_write(&o).map(|()| o));
             let Ok(o) = written else {
                 b.expect(false, &format!("{kind:?} on the clipboard: {:?}", written.err()));

@@ -7,11 +7,15 @@ use crate::store::Store;
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::TextureId;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// What pictures may take together. Above it, those not on screen go first.
 const BUDGET: u64 = 1 << 30;
+/// What has not been on screen for this long goes anyway, above a smaller sum.
+const FORGET: Duration = Duration::from_secs(60);
+const KEEP: u64 = 256 << 20;
 const SMALLEST: u32 = 64;
 /// First picture of something large: arrives fast, the sharp one follows.
 const PREVIEW: u32 = 512;
@@ -20,12 +24,14 @@ pub struct Gpu {
     pub state: RenderState,
     pub max_side: u32,
     trash: Mutex<Vec<(TextureId, Option<wgpu::Texture>, u8)>>,
+    /// Frames drawn. Stands still while the window is minimised.
+    pub drawn: AtomicU64,
 }
 
 impl Gpu {
     pub fn new(state: RenderState) -> Self {
         let max_side = state.device.limits().max_texture_dimension_2d;
-        Self { state, max_side, trash: Mutex::default() }
+        Self { state, max_side, trash: Mutex::default(), drawn: AtomicU64::new(0) }
     }
     pub fn texture(&self, w: u32, h: u32, mips: u32) -> wgpu::Texture {
         self.state.device.create_texture(&wgpu::TextureDescriptor {
@@ -67,6 +73,7 @@ impl Gpu {
     }
     /// Once a frame, before anything is drawn.
     pub fn sweep(&self) {
+        self.drawn.fetch_add(1, Ordering::Relaxed);
         self.trash.lock().unwrap().retain_mut(|(id, texture, frames)| {
             *frames -= 1;
             if *frames == 0 {
@@ -106,6 +113,14 @@ struct Loaded {
     side: u32,
     cost: u64,
     used: u64,
+    last: Instant,
+    tone: Option<f32>,
+}
+
+pub struct Failure {
+    pub error: String,
+    at: Instant,
+    tries: u32,
 }
 
 struct Request {
@@ -117,7 +132,7 @@ struct Request {
 struct Done {
     hash: String,
     side: u32,
-    result: Result<wgpu::Texture, String>,
+    result: Result<(wgpu::Texture, Option<f32>), String>,
 }
 
 struct Queue {
@@ -129,7 +144,7 @@ struct Queue {
 pub struct Pictures {
     gpu: Arc<Gpu>,
     loaded: HashMap<String, Loaded>,
-    pub failed: HashMap<String, String>,
+    pub failed: HashMap<String, Failure>,
     running: Arc<Mutex<HashSet<String>>>,
     queue: Arc<Queue>,
     done: crossbeam_channel::Receiver<Done>,
@@ -175,7 +190,12 @@ impl Pictures {
                             waiting = queue.bell.wait(waiting).unwrap();
                         }
                     };
-                    let load = || media::picture(&store, &request.media, request.side).map(|p| gpu.upload(p));
+                    let load = || {
+                        media::picture(&store, &request.media, request.side).map(|p| {
+                            let tone = if request.media.alpha { media::tone(&p) } else { None };
+                            (gpu.upload(p), tone)
+                        })
+                    };
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or_else(|_| Err("The picture can't be read".into()));
                     let _ = send.send(Done { hash: request.media.hash.clone(), side: request.side, result });
                     ctx.request_repaint();
@@ -193,16 +213,18 @@ impl Pictures {
         while let Ok(d) = self.done.try_recv() {
             self.running.lock().unwrap().remove(&d.hash);
             match d.result {
-                Ok(texture) => {
+                Ok((texture, tone)) => {
+                    self.failed.remove(&d.hash);
                     let id = self.gpu.register(&texture);
                     let cost = u64::from(texture.width()) * u64::from(texture.height()) * 16 / 3;
-                    if let Some(old) = self.loaded.insert(d.hash, Loaded { id, texture, side: d.side, cost, used: self.frame }) {
+                    if let Some(old) = self.loaded.insert(d.hash, Loaded { id, texture, side: d.side, cost, used: self.frame, last: Instant::now(), tone }) {
                         self.gpu.free(old.id, Some(old.texture));
                     }
                 }
                 Err(e) => {
                     log::warn!("{}: {e}", d.hash);
-                    self.failed.insert(d.hash, e);
+                    let tries = self.failed.get(&d.hash).map_or(1, |f| f.tries + 1);
+                    self.failed.insert(d.hash, Failure { error: e, at: Instant::now(), tries });
                 }
             }
         }
@@ -210,20 +232,26 @@ impl Pictures {
 
     /// The best picture there is right now, while the right one is being fetched.
     pub fn get(&mut self, media: &Arc<Media>, pixels: f32, rank: f32) -> Option<TextureId> {
-        if self.failed.contains_key(&media.hash) {
-            return None;
-        }
+        // a file on a sleeping disk or in a synced folder may be there next time
+        let wait = self.failed.get(&media.hash).is_some_and(|f| f.at.elapsed() < Duration::from_secs(3u64.saturating_pow(f.tries).min(300)));
         let side = side_for(media, pixels, self.gpu.max_side);
         let have = self.loaded.get_mut(&media.hash).map(|l| {
             l.used = self.frame;
+            l.last = Instant::now();
             (l.id, l.side)
         });
         match have {
+            _ if wait => {}
             None => self.wanted.push(Request { media: media.clone(), side: if side > PREVIEW * 2 { PREVIEW } else { side }, rank: rank + 1e6 }),
             Some((_, s)) if s < side => self.wanted.push(Request { media: media.clone(), side, rank }),
             Some(_) => {}
         }
         have.map(|h| h.0)
+    }
+
+    /// How light it is, when something can be seen through it.
+    pub fn tone(&self, hash: &str) -> Option<f32> {
+        self.loaded.get(hash)?.tone
     }
 
     /// End of a frame: only what this frame asked for is worth loading.
@@ -245,13 +273,13 @@ impl Pictures {
 
     fn trim(&mut self) {
         let mut total: u64 = self.loaded.values().map(|l| l.cost).sum();
-        if total <= BUDGET {
+        if total <= KEEP {
             return;
         }
-        let mut idle: Vec<(u64, String)> = self.loaded.iter().filter(|(_, l)| l.used < self.frame).map(|(h, l)| (l.used, h.clone())).collect();
+        let mut idle: Vec<(u64, bool, String)> = self.loaded.iter().filter(|(_, l)| l.used < self.frame).map(|(h, l)| (l.used, l.last.elapsed() > FORGET, h.clone())).collect();
         idle.sort();
-        for (_, hash) in idle {
-            if total <= BUDGET {
+        for (_, old, hash) in idle {
+            if total <= if old { KEEP } else { BUDGET } {
                 break;
             }
             if let Some(l) = self.loaded.remove(&hash) {

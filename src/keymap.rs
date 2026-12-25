@@ -21,6 +21,7 @@ pub enum Action {
     Copy,
     CopyImage,
     CopyFile,
+    CopyOutlines,
     Paste,
     SelectAll,
     SelectVectors,
@@ -38,6 +39,7 @@ pub enum Action {
     Group,
     Ungroup,
     Arrange,
+    SameHeight,
     Front,
     Back,
     Note,
@@ -50,6 +52,7 @@ pub enum Action {
     Zoom8,
     Solo,
     Play,
+    /// The one before: a frame of a video, else another item.
     FrameBack,
     FrameOn,
     NudgeLeft,
@@ -63,11 +66,15 @@ pub enum Action {
     Search,
     Panel,
     Maximize,
+    FitWindow,
     OnTop,
+    Opacity,
+    CleanView,
     ClickThrough,
     Theme,
     Keys,
     Reveal,
+    Relink,
     OpenLink,
     Performance,
 }
@@ -108,6 +115,7 @@ pub const COMMANDS: &[Command] = &[
     c(Copy, "copy", "Copy", "Ctrl+C", "vector svg pdf photoshop illustrator", true),
     c(CopyImage, "copy_image", "Copy as image", "", "png bitmap pixels photoshop", true),
     c(CopyFile, "copy_file", "Copy as file", "", "original explorer", true),
+    c(CopyOutlines, "copy_outlines", "Copy with text as outlines", "", "svg vector font curves paths", true),
     c(Cut, "cut", "Cut", "Ctrl+X", "", true),
     c(Paste, "paste", "Paste", "Ctrl+V", "", false),
     c(SelectAll, "select_all", "Select all", "Ctrl+A", "", false),
@@ -115,6 +123,7 @@ pub const COMMANDS: &[Command] = &[
     c(Group, "group", "Group", "Ctrl+G", "", true),
     c(Ungroup, "ungroup", "Ungroup", "Ctrl+Alt+G", "", true),
     c(Arrange, "arrange", "Arrange in rows", "", "tidy pack grid align layout", false),
+    c(SameHeight, "same_height", "Arrange at the same height", "", "tidy rows size normalize equal", true),
     c(Front, "front", "Bring to front", "", "order above", true),
     c(Back, "back", "Send to back", "", "order below", true),
     c(MirrorX, "mirror_x", "Mirror left and right", "", "flip horizontal", true),
@@ -125,8 +134,8 @@ pub const COMMANDS: &[Command] = &[
     c(Note, "note", "Add note", "T", "text", false),
     c(Rename, "rename", "Rename", "F2", "name", true),
     c(Play, "play", "Play / pause", "Space", "video gif stop", false),
-    c(FrameBack, "frame_back", "One frame back", "ArrowLeft", "video step", false),
-    c(FrameOn, "frame_on", "One frame forward", "ArrowRight", "video step", false),
+    c(FrameBack, "frame_back", "Previous frame or item", "ArrowLeft", "video step back before", false),
+    c(FrameOn, "frame_on", "Next frame or item", "ArrowRight", "video step forward", false),
     c(NudgeLeft, "nudge_left", "Nudge left", "Alt+ArrowLeft", "", true),
     c(NudgeRight, "nudge_right", "Nudge right", "Alt+ArrowRight", "", true),
     c(NudgeUp, "nudge_up", "Nudge up", "Alt+ArrowUp", "", true),
@@ -137,6 +146,9 @@ pub const COMMANDS: &[Command] = &[
     c(NudgeDown10, "nudge_down_10", "Nudge down ten", "Alt+Shift+ArrowDown", "", true),
     c(Panel, "panel", "Media panel", "N", "library side list vector", false),
     c(Maximize, "maximize", "Maximize window", "Tab", "full screen back", false),
+    c(FitWindow, "fit_window", "Fit window to selection", "", "shrink resize picture borderless", true),
+    c(CleanView, "clean_view", "Clean view", "", "hide interface bar frame present", false),
+    c(Opacity, "opacity", "Window opacity", "", "transparent see through alpha", false),
     c(OnTop, "on_top", "Always on top", "", "pin float", false),
     c(ClickThrough, "click_through", "Click-through", "", "overlay ghost mouse", false),
     c(New, "new", "New board", "Ctrl+N", "", false),
@@ -145,6 +157,7 @@ pub const COMMANDS: &[Command] = &[
     c(SaveAs, "save_as", "Save as", "Ctrl+Shift+S", "folder move", false),
     c(Import, "import", "Add files", "Ctrl+I", "import image video vector", false),
     c(Reveal, "reveal", "Show file in Explorer", "", "folder original", true),
+    c(Relink, "relink", "Find missing file", "", "video moved locate link", true),
     c(OpenLink, "open_link", "Open source link", "", "web url browser page", true),
     c(Theme, "theme", "Light or dark", "", "theme mode appearance", false),
     c(Keys, "keys", "Keyboard shortcuts", "", "hotkeys settings keymap", false),
@@ -194,17 +207,9 @@ impl Chord {
     /// As shown.
     pub fn label(self) -> String {
         let mut s = self.text();
-        for (from, to) in [
-            ("Slash", "Num /"),
-            ("ArrowLeft", "Left"),
-            ("ArrowRight", "Right"),
-            ("ArrowUp", "Up"),
-            ("ArrowDown", "Down"),
-            ("Num1", "Num 1"),
-            ("Num2", "Num 2"),
-            ("Num4", "Num 4"),
-            ("Num8", "Num 8"),
-        ] {
+        let digit = format!("Num{}", self.key.name());
+        let pad = format!("Num {}", self.key.name());
+        for (from, to) in [("Slash", "Num /"), ("ArrowLeft", "Left"), ("ArrowRight", "Right"), ("ArrowUp", "Up"), ("ArrowDown", "Down"), (digit.as_str(), pad.as_str())] {
             if s.ends_with(from) {
                 s = s.replace(from, to);
                 break;
@@ -214,12 +219,17 @@ impl Chord {
     }
 }
 
+pub fn of_number_pad(key: Key) -> bool {
+    use Key::*;
+    matches!(key, Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9 | Slash)
+}
+
 fn key_named(name: &str) -> Option<Key> {
     Key::ALL.iter().copied().find(|k| format!("{k:?}") == name).or_else(|| Key::from_name(name))
 }
 
 /// The keys as they are now: the defaults with the user's own changes.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Overrides(pub HashMap<String, String>);
 
@@ -242,6 +252,11 @@ impl Keymap {
     }
     pub fn action(&self, chord: Chord) -> Option<Action> {
         self.keys.get(&chord).copied()
+    }
+    /// What a key press means. Digits and "/" are the ones on the number pad. Only what the key writes counts,
+    /// not its place: "-" on a Norwegian keyboard lies where "/" is elsewhere.
+    pub fn pressed(&self, m: Modifiers, key: Key, number_pad: bool) -> Option<Action> {
+        if !number_pad && of_number_pad(key) { None } else { self.action(Chord::new(m, key)) }
     }
     pub fn key_of(&self, a: Action) -> Option<Chord> {
         let extra = Chord { ctrl: false, shift: false, alt: false, key: Key::Delete };
@@ -272,6 +287,16 @@ mod tests {
         }
         let ids: HashSet<_> = COMMANDS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn digits_are_those_on_the_number_pad_and_minus_is_not_a_slash() {
+        let map = Keymap::new(&Overrides::default());
+        assert_eq!(map.pressed(Modifiers::NONE, Key::Num2, true), Some(Zoom2));
+        assert_eq!(map.pressed(Modifiers::NONE, Key::Num2, false), None);
+        assert_eq!(map.pressed(Modifiers::NONE, Key::Minus, false), None);
+        assert_eq!(map.label(Zoom2), "Num 2");
+        assert_eq!(map.label(Solo), "Num /");
     }
 
     #[test]

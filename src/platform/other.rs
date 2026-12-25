@@ -51,12 +51,17 @@ impl Desktop {
         Self
     }
     pub fn set_opacity(&self, _opacity: f32) {}
+    pub fn keep_opacity(&self, _opacity: f32) {}
     pub fn drag_out(&self, files: &[PathBuf]) -> Result<bool, String> {
         log::info!("drag out: {files:?}");
         Err("Dragging out works on Windows only for now".into())
     }
 }
 
+/// Whether a digit came from the number pad. Not known here.
+pub fn number_pad() -> bool {
+    true
+}
 pub fn pointer() -> Option<[i32; 2]> {
     None
 }

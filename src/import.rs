@@ -1,15 +1,16 @@
 //! From "something was dropped or pasted" to media on the board. Runs on its own thread.
 
-use crate::board::{Media, MediaKind};
+use crate::board::{Item, Media, MediaKind};
 use crate::media;
 use crate::platform::Incoming;
+use crate::share::Bundle;
 use crate::store::{EMBED_LIMIT, EXTENSION, Store};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const MAX_DOWNLOAD: u64 = 500 * 1024 * 1024;
+const MAX_DOWNLOAD: u64 = 200 * 1024 * 1024;
 const MAX_FILES: usize = 5000;
 
 pub struct Imported {
@@ -20,6 +21,10 @@ pub struct Imported {
     /// Folders the files came from, for where to save.
     pub folders: Vec<PathBuf>,
     pub errors: Vec<String>,
+    /// Worth knowing, but it came in.
+    pub notices: Vec<String>,
+    /// Items copied from another board, with their places.
+    pub items: Vec<Item>,
     /// Where on the board, and which job this was.
     pub at: egui::Pos2,
 }
@@ -29,36 +34,95 @@ struct Source {
     name: String,
     path: Option<PathBuf>,
     url: Option<String>,
+    /// Still on the web, with the page it stands on.
+    fetch: Option<(String, Option<String>)>,
 }
 
 impl Source {
     fn file(path: PathBuf) -> Self {
-        Self { bytes: None, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: Some(path), url: None }
+        Self { bytes: None, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: Some(path), url: None, fetch: None }
     }
     fn bytes(name: &str, bytes: Vec<u8>) -> Self {
-        Self { bytes: Some(bytes), name: name.into(), path: None, url: None }
+        Self { bytes: Some(bytes), name: name.into(), path: None, url: None, fetch: None }
     }
 }
 
 pub struct Progress {
     pub done: AtomicUsize,
     pub total: AtomicUsize,
+    /// What it found has been sent.
+    pub finished: AtomicBool,
+}
+
+/// Says that it is over, whatever happened.
+struct Over(Arc<Progress>);
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.0.finished.store(true, Ordering::Release);
+    }
+}
+
+fn found(at: egui::Pos2) -> Imported {
+    Imported { media: vec![], note: None, board: None, folders: vec![], errors: vec![], notices: vec![], items: vec![], at }
 }
 
 pub fn start(store: &Store, incoming: Incoming, at: egui::Pos2, finished: impl FnOnce(Imported) + Send + 'static) -> Arc<Progress> {
-    let progress = Arc::new(Progress { done: 0.into(), total: 0.into() });
-    let (store, p) = (store.clone(), progress.clone());
-    let _ = std::thread::Builder::new().name("import".into()).spawn(move || finished(import(&store, incoming, at, &p)));
+    let store = store.clone();
+    run(finished, move |p| import(&store, incoming, at, p))
+}
+
+fn run(finished: impl FnOnce(Imported) + Send + 'static, work: impl FnOnce(&Progress) -> Imported + Send + 'static) -> Arc<Progress> {
+    let progress = Arc::new(Progress { done: 0.into(), total: 0.into(), finished: false.into() });
+    let over = Over(progress.clone());
+    let job = move || {
+        let over = over;
+        finished(work(&over.0));
+    };
+    let _ = std::thread::Builder::new().name("import".into()).spawn(job);
     progress
 }
 
+/// Items from another board: first their media, then they.
+pub fn bring(store: &Store, bundle: Bundle, at: egui::Pos2, finished: impl FnOnce(Imported) + Send + 'static) -> Arc<Progress> {
+    let store = store.clone();
+    run(finished, move |progress| {
+        let mut out = found(at);
+        progress.total.store(bundle.media.len(), Ordering::Relaxed);
+        for (m, file) in bundle.media {
+            if store.media(&m.hash).is_none() {
+                if m.linked.is_some() {
+                    store.put(m, None);
+                } else {
+                    match std::fs::read(&file) {
+                        Ok(b) => store.put(m, Some(b)),
+                        Err(e) => out.errors.push(format!("{}: {e}", m.name)),
+                    }
+                }
+            }
+            progress.done.fetch_add(1, Ordering::Relaxed);
+        }
+        out.items = bundle.items;
+        out.items.retain(|i| i.media().is_none_or(|h| store.media(h).is_some()));
+        out
+    })
+}
+
 fn import(store: &Store, mut incoming: Incoming, at: egui::Pos2, progress: &Progress) -> Imported {
-    let mut out = Imported { media: vec![], note: None, board: None, folders: vec![], errors: vec![], at };
+    let mut out = found(at);
     if let [one] = incoming.files.as_slice()
         && one.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
     {
         out.board = Some(one.clone());
         return out;
+    }
+    // Firefox lends out a file that is gone in a moment: it is a picture from the web, not one from a folder
+    if let [one] = incoming.files.as_slice()
+        && (incoming.html.is_some() || incoming.url.is_some())
+        && one.starts_with(std::env::temp_dir())
+        && let Ok(b) = std::fs::read(one)
+    {
+        incoming.virtual_files = vec![(one.file_name().unwrap_or_default().to_string_lossy().into_owned(), b)];
+        incoming.files.clear();
     }
     let mut sources = Vec::new();
     for f in std::mem::take(&mut incoming.files) {
@@ -75,8 +139,12 @@ fn import(store: &Store, mut incoming: Incoming, at: egui::Pos2, progress: &Prog
             Ok(s) => sources = s,
             Err(e) => out.errors.push(e),
         }
-        if sources.is_empty() && out.errors.is_empty() {
-            out.note = incoming.text.filter(|t| !t.trim().is_empty()).map(|t| t.trim().replace("\r\n", "\n"));
+        // a link that gave nothing is still worth keeping
+        if sources.is_empty() {
+            out.note = incoming.text.filter(|t| !t.trim().is_empty()).map(|t| t.trim().replace("\r\n", "\n")).or(incoming.url.filter(|u| is_url(u)));
+            if out.note.is_some() {
+                out.errors.clear();
+            }
         }
     }
     progress.total.store(sources.len(), Ordering::Relaxed);
@@ -104,14 +172,27 @@ fn import(store: &Store, mut incoming: Incoming, at: egui::Pos2, progress: &Prog
     results.sort_by_key(|r| r.0);
     for (_, r) in results {
         match r {
-            Ok(m) => out.media.push(m),
+            Ok(m) => {
+                if m.kind == MediaKind::Vector
+                    && m.ext == "svg"
+                    && let Ok(b) = store.bytes(&m.hash)
+                    && let Some(font) = media::missing_font(&b)
+                {
+                    out.notices.push(format!("{} uses the font {font}, which is not on this computer", m.name));
+                }
+                out.media.push(m);
+            }
             Err(e) => out.errors.push(e),
         }
     }
     out
 }
 
-fn add(store: &Store, source: Source) -> Result<Arc<Media>, String> {
+fn add(store: &Store, mut source: Source) -> Result<Arc<Media>, String> {
+    if let Some((url, page)) = source.fetch.take() {
+        source = fetch(&url, page.as_deref(), 0)?;
+        source.url = page.or(source.url);
+    }
     let mut linked = None;
     let bytes = match (source.bytes, &source.path) {
         (Some(b), _) => b,
@@ -128,6 +209,8 @@ fn add(store: &Store, source: Source) -> Result<Arc<Media>, String> {
     };
     let mut m = media::identify(&bytes, &source.name, source.path.as_deref())?;
     m.url = source.url;
+    // a file in a temporary folder will not be there for long
+    m.source = source.path.as_ref().filter(|p| !p.starts_with(std::env::temp_dir())).map(|p| p.to_string_lossy().into_owned());
     let mut bytes = Some(bytes);
     if let Some((path, size)) = linked {
         // the hash of a linked file is where it is and how large: reading gigabytes would take minutes
@@ -138,7 +221,9 @@ fn add(store: &Store, source: Source) -> Result<Arc<Media>, String> {
             bytes = None;
         } else {
             let whole = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let from = m.source;
             m = media::identify(&whole, &source.name, Some(&path))?;
+            m.source = from;
             bytes = Some(whole);
         }
     }
@@ -180,8 +265,15 @@ fn from_program(i: &Incoming) -> Result<Vec<Source>, String> {
     // a dragged link comes as a .url file: that is not the thing itself
     let files: Vec<Source> =
         i.virtual_files.iter().filter(|(n, _)| !n.to_lowercase().ends_with(".url") && !n.to_lowercase().ends_with(".lnk")).map(|(n, b)| Source::bytes(n, b.clone())).collect();
-    if !files.is_empty() {
+    let web = i.html.is_some() || i.url.is_some();
+    if files.len() > 1 || files.len() == 1 && !web {
         return Ok(files);
+    }
+    let lent = files.into_iter().next();
+    // an attachment, not a copy of a picture on a page
+    let kind = |s: &Source| s.bytes.as_deref().and_then(|b| media::identify(b, &s.name, None).ok()).map(|m| m.kind);
+    if lent.as_ref().and_then(kind).is_some_and(|k| k != MediaKind::Image) {
+        return Ok(lent.into_iter().map(|s| Source { url: i.url.clone(), ..s }).collect());
     }
     if let Some(svg) = i.svg.as_ref().filter(|s| media::looks_like_svg(s)) {
         return Ok(vec![Source::bytes("Pasted.svg", svg.clone())]);
@@ -192,7 +284,8 @@ fn from_program(i: &Incoming) -> Result<Vec<Source>, String> {
     if let Some(pdf) = &i.pdf {
         return Ok(vec![Source::bytes("Pasted.pdf", pdf.clone())]);
     }
-    let picture = i.png.as_ref().map(|b| Source::bytes("Pasted.png", b.clone())).or_else(|| i.bmp.as_ref().and_then(|b| as_png(b)).map(|b| Source::bytes("Pasted.png", b)));
+    let mut picture =
+        lent.or_else(|| i.png.as_ref().map(|b| Source::bytes("Pasted.png", b.clone()))).or_else(|| i.bmp.as_ref().and_then(|b| as_png(b)).map(|b| Source::bytes("Pasted.png", b)));
 
     let referer = i.html.as_deref().and_then(|h| h.lines().find_map(|l| l.strip_prefix("SourceURL:")).map(str::trim).filter(|u| u.starts_with("http")).map(str::to_string));
     let mut links: Vec<String> = i.html.as_deref().map(|h| media_links(h, referer.as_deref())).unwrap_or_default();
@@ -200,19 +293,28 @@ fn from_program(i: &Incoming) -> Result<Vec<Source>, String> {
     if links.len() > 1 && picture.is_none() {
         // a selection from a page with several pictures: all of them
         links.truncate(60);
-        let got: Vec<Source> = links.iter().filter_map(|l| fetch(l, referer.as_deref(), 0).ok()).collect();
-        if !got.is_empty() {
-            return Ok(got);
-        }
+        return Ok(links.into_iter().map(|l| Source { bytes: None, name: host(&l), path: None, url: None, fetch: Some((l, referer.clone())) }).collect());
     }
     links.truncate(1);
-    links.extend(i.url.clone().filter(|u| is_url(u)));
-    links.extend(text);
-    links.dedup();
+    // the full size first, where the address tells where it is
+    let full: Vec<String> = links.iter().chain(&i.url).filter_map(|l| full_size(l)).collect();
+    links.splice(0..0, full);
+    if picture.is_none() || links.is_empty() {
+        links.extend(i.url.clone().filter(|u| is_url(u)));
+        links.extend(text);
+    }
+    let mut seen = std::collections::HashSet::new();
+    links.retain(|l| seen.insert(l.clone()));
+    let page = referer.clone().or_else(|| links.last().cloned());
+    if let Some(p) = &mut picture {
+        p.url = page.clone();
+    }
     let mut error = None;
     for link in &links {
-        match fetch(link, referer.as_deref(), 0) {
-            Ok(found) => {
+        // with a picture in hand, a page it links to may show something else
+        match fetch(link, referer.as_deref(), u8::from(picture.is_some())) {
+            Ok(mut found) => {
+                found.url = referer.clone().or(found.url);
                 // the original from the web is taken when it moves, or is at least as large as the copy we were given
                 let Some(p) = &picture else { return Ok(vec![found]) };
                 let info = |s: &Source| s.bytes.as_deref().and_then(|b| media::identify(b, &s.name, None).ok());
@@ -225,15 +327,37 @@ fn from_program(i: &Incoming) -> Result<Vec<Source>, String> {
             }
             Err(e) => error = Some(e),
         }
-        if picture.is_some() {
-            break;
-        }
     }
     match (picture, error) {
         (Some(p), _) => Ok(vec![p]),
         (None, Some(e)) => Err(e),
         (None, None) => Ok(vec![]),
     }
+}
+
+/// Large sites keep the original next to the small copies, under a name that can be worked out.
+fn full_size(url: &str) -> Option<String> {
+    let (path, query) = url.split_once('?').map_or((url, None), |(a, b)| (a, Some(b)));
+    let host = host(url);
+    if host.ends_with("pinimg.com") {
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let size = parts.get_mut(3)?;
+        if size.starts_with(|c: char| c.is_ascii_digit()) {
+            *size = "originals";
+            return Some(parts.join("/"));
+        }
+        return None;
+    }
+    if host == "pbs.twimg.com" {
+        let format = query?.split('&').find(|q| q.starts_with("format="))?;
+        return Some(format!("{path}?{format}&name=orig"));
+    }
+    // WordPress: name-300x200.jpg
+    let (stem, ext) = path.rsplit_once('.')?;
+    let (name, size) = stem.rsplit_once('-')?;
+    let (w, h) = size.split_once('x')?;
+    let number = |t: &str| (2..=4).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
+    (path.contains("/wp-content/") && number(w) && number(h)).then(|| format!("{name}.{ext}"))
 }
 
 fn as_png(bmp: &[u8]) -> Option<Vec<u8>> {
@@ -290,7 +414,7 @@ fn fetch(url: &str, referer: Option<&str>, depth: u8) -> Result<Source, String> 
     }
     let last = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("");
     let name = String::from_utf8_lossy(&percent_decode(last)).into_owned();
-    Ok(Source { bytes: Some(bytes), name: if name.is_empty() { host(url) } else { name }, path: None, url: Some(url.into()) })
+    Ok(Source { bytes: Some(bytes), name: if name.is_empty() { host(url) } else { name }, path: None, url: Some(url.into()), fetch: None })
 }
 
 fn host(url: &str) -> String {
@@ -439,6 +563,28 @@ SourceURL:https://a.no/blog/post
         assert_eq!(media_links(html, Some("https://a.no/blog/post")), ["https://v.no/clip.mp4", "https://c.no/l.jpg?a=1&b=2"]);
         assert_eq!(absolute("b.png", "https://a.no/blog/post?x=/"), "https://a.no/blog/b.png");
         assert_eq!(absolute("b.png", "https://a.no"), "https://a.no/b.png");
+    }
+
+    #[test]
+    fn the_original_is_found_from_the_address_of_a_small_copy() {
+        assert_eq!(full_size("https://i.pinimg.com/236x/aa/bb/cc.jpg").unwrap(), "https://i.pinimg.com/originals/aa/bb/cc.jpg");
+        assert_eq!(full_size("https://i.pinimg.com/originals/aa/bb/cc.jpg"), None);
+        assert_eq!(full_size("https://pbs.twimg.com/media/X?format=jpg&name=small").unwrap(), "https://pbs.twimg.com/media/X?format=jpg&name=orig");
+        assert_eq!(full_size("https://a.no/wp-content/uploads/leaf-300x200.jpg").unwrap(), "https://a.no/wp-content/uploads/leaf.jpg");
+        assert_eq!(full_size("https://a.no/leaf-300x200.jpg"), None);
+    }
+
+    #[test]
+    fn a_lent_picture_keeps_its_page_when_the_web_does_not_answer() {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let i = Incoming {
+            virtual_files: vec![("a.png".into(), png)],
+            html: Some("SourceURL:https://127.0.0.1:1/page\n<img src=\"https://127.0.0.1:1/a.png\">".into()),
+            ..Default::default()
+        };
+        let s = from_program(&i).unwrap();
+        assert_eq!((s.len(), s[0].name.as_str(), s[0].url.as_deref()), (1, "a.png", Some("https://127.0.0.1:1/page")));
     }
 
     #[test]

@@ -6,21 +6,23 @@ use super::{DropEvent, Incoming, Offer, dib_to_bmp, dib_v5};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use windows::Win32::Foundation::{COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, POINTL, S_OK};
+use windows::Win32::Foundation::{COLORREF, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::{
-    CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl, IDropTarget, IDropTarget_Impl,
-    OleGetClipboard, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+    CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropSource, IDropTarget, IDropTarget_Impl, OleGetClipboard, OleInitialize,
+    RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
-use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, SHCreateDataObject};
+use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, SHCreateDataObject, SHDoDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED};
-use windows::core::{BOOL, HRESULT, HSTRING, Ref, Result as WinResult, implement};
+use windows::core::{HSTRING, Ref, Result as WinResult, implement};
 
 const MAX_BYTES: usize = 1 << 30;
+/// Our own clipboard format.
+const OWN: &str = "Reference items";
 /// Our own drag is over our own window: that is not a drop.
 static DRAGGING_OUT: AtomicBool = AtomicBool::new(false);
 
@@ -153,7 +155,12 @@ fn virtual_files(data: &IDataObject) -> Vec<(String, Vec<u8>)> {
 }
 
 fn read(data: &IDataObject) -> Incoming {
-    let mut r = Incoming { files: dropped_paths(data), ..Default::default() };
+    let mut r = Incoming { files: dropped_paths(data), own: bytes(data, format(OWN)), ..Default::default() };
+    r.html = bytes(data, format("HTML Format")).map(|b| narrow(&b));
+    r.url = bytes(data, format("UniformResourceLocatorW"))
+        .map(|b| wide(&b))
+        .or_else(|| bytes(data, format("text/x-moz-url")).and_then(|b| wide(&b).lines().next().map(str::to_string)))
+        .or_else(|| bytes(data, format("UniformResourceLocator")).map(|b| narrow(&b)));
     if !r.files.is_empty() {
         return r;
     }
@@ -164,18 +171,15 @@ fn read(data: &IDataObject) -> Incoming {
     if r.png.is_none() {
         r.bmp = bytes(data, CF_DIBV5.0).or_else(|| bytes(data, CF_DIB.0)).and_then(|d| dib_to_bmp(&d));
     }
-    r.html = bytes(data, format("HTML Format")).map(|b| narrow(&b));
-    r.url = bytes(data, format("UniformResourceLocatorW"))
-        .map(|b| wide(&b))
-        .or_else(|| bytes(data, format("text/x-moz-url")).and_then(|b| wide(&b).lines().next().map(str::to_string)))
-        .or_else(|| bytes(data, format("UniformResourceLocator")).map(|b| narrow(&b)));
     r.text = bytes(data, CF_UNICODETEXT.0).map(|b| wide(&b));
     r
 }
 
 fn acceptable(data: &IDataObject) -> bool {
     [CF_HDROP.0, CF_DIB.0, CF_DIBV5.0, CF_UNICODETEXT.0].iter().any(|f| has(data, *f))
-        || ["FileGroupDescriptorW", "UniformResourceLocatorW", "text/x-moz-url", "HTML Format", "PNG", "image/svg+xml"].iter().any(|f| has(data, format(f)))
+        || ["FileGroupDescriptorW", "UniformResourceLocatorW", "text/x-moz-url", "HTML Format", "PNG", "image/svg+xml", "Portable Document Format", "application/pdf"]
+            .iter()
+            .any(|f| has(data, format(f)))
 }
 
 pub fn clipboard_read() -> Incoming {
@@ -240,6 +244,9 @@ pub fn clipboard_write(offer: &Offer) -> Result<(), String> {
         }
         let result = (|| {
             EmptyClipboard().map_err(err)?;
+            if let Some(own) = &offer.own {
+                put(format(OWN), own)?;
+            }
             // the best form first: programs that go through the list in order take it
             if let Some(svg) = &offer.svg {
                 put(format("image/svg+xml"), svg)?;
@@ -283,9 +290,10 @@ impl Target_Impl {
 
 impl IDropTarget_Impl for Target_Impl {
     fn DragEnter(&self, data: Ref<'_, IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> WinResult<()> {
-        let ok = !DRAGGING_OUT.load(Ordering::Relaxed) && data.as_ref().is_some_and(acceptable);
+        let own = DRAGGING_OUT.load(Ordering::Relaxed);
+        let ok = own || data.as_ref().is_some_and(acceptable);
         self.ok.store(ok, Ordering::Relaxed);
-        if ok {
+        if ok && !own {
             (self.send)(DropEvent::Over);
         }
         // SAFETY: OLE gives a valid place for the answer.
@@ -308,26 +316,10 @@ impl IDropTarget_Impl for Target_Impl {
             let mut p = POINT { x: at.x, y: at.y };
             // SAFETY: our own window, a local point.
             let _ = unsafe { ScreenToClient(HWND(self.hwnd as *mut c_void), &mut p) };
-            (self.send)(DropEvent::Dropped(read(data), [p.x as f32, p.y as f32]));
+            let at = [p.x as f32, p.y as f32];
+            (self.send)(if DRAGGING_OUT.load(Ordering::Relaxed) { DropEvent::Returned(at) } else { DropEvent::Dropped(read(data), at) });
         }
         Ok(())
-    }
-}
-
-#[implement(IDropSource)]
-struct Source;
-impl IDropSource_Impl for Source_Impl {
-    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() {
-            DRAGDROP_S_CANCEL
-        } else if keys.0 & MK_LBUTTON.0 == 0 {
-            DRAGDROP_S_DROP
-        } else {
-            S_OK
-        }
-    }
-    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
-        DRAGDROP_S_USEDEFAULTCURSORS
     }
 }
 
@@ -373,6 +365,15 @@ impl Desktop {
         }
     }
 
+    /// The window library forgets the opacity when it changes the window's style.
+    pub fn keep_opacity(&self, opacity: f32) {
+        let Some(hwnd) = self.hwnd else { return };
+        // SAFETY: only reads the style of our own window.
+        if opacity < 0.999 && unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_LAYERED.0 as isize == 0 {
+            self.set_opacity(opacity);
+        }
+    }
+
     /// Hand files to the program under the pointer. Comes back when the button is let go. True = taken.
     pub fn drag_out(&self, files: &[PathBuf]) -> Result<bool, String> {
         let ids: Vec<_> = files.iter().map(|f| pidl(f)).collect();
@@ -383,13 +384,12 @@ impl Desktop {
                 Err("The files could not be found".to_string())
             } else {
                 SHCreateDataObject::<_, IDataObject>(None, Some(&given), None).map_err(err).map(|data| {
-                    let source: IDropSource = Source.into();
-                    let mut effect = DROPEFFECT_NONE;
                     DRAGGING_OUT.store(true, Ordering::Relaxed);
+                    // the shell's own drag, with its picture under the pointer.
                     // copy only: the program must never move our file away
-                    let r = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
+                    let r = SHDoDragDrop(self.hwnd, &data, None::<&IDropSource>, DROPEFFECT_COPY);
                     DRAGGING_OUT.store(false, Ordering::Relaxed);
-                    r == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE
+                    r.is_ok_and(|e| e != DROPEFFECT_NONE)
                 })
             }
         };
@@ -404,6 +404,13 @@ impl Desktop {
 fn pidl(p: &Path) -> *mut windows::Win32::UI::Shell::Common::ITEMIDLIST {
     // SAFETY: takes a string; null when the file is gone.
     unsafe { ILCreateFromPathW(&HSTRING::from(p.as_os_str())) }
+}
+
+/// Whether a key on the number pad is down right now: the window library does not tell them apart.
+pub fn number_pad() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_DIVIDE, VK_NUMPAD0, VK_NUMPAD9};
+    // SAFETY: only reads the keyboard. The low bit is set when it was pressed since we last asked, for quick taps.
+    (VK_NUMPAD0.0..=VK_NUMPAD9.0).chain([VK_DIVIDE.0]).fold(false, |any, k| any | (unsafe { GetAsyncKeyState(i32::from(k)) } != 0))
 }
 
 /// Pointer on the whole desktop, in physical pixels.

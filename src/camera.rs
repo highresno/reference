@@ -31,12 +31,14 @@ struct Anim {
 
 pub struct View {
     pub now: Camera,
+    /// The user panned or zoomed since this was last cleared.
+    pub by_hand: bool,
     anim: Option<Anim>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { now: Camera { zoom: 1.0, centre: Pos2::ZERO }, anim: None }
+        Self { now: Camera { zoom: 1.0, centre: Pos2::ZERO }, by_hand: false, anim: None }
     }
 }
 
@@ -82,6 +84,7 @@ impl View {
     }
 
     pub fn pan(&mut self, d: Vec2) {
+        self.by_hand = true;
         self.anim = None;
         self.now.centre -= d / self.now.zoom;
     }
@@ -90,6 +93,7 @@ impl View {
         self.zoom_to(r, at, zoom, time.map(|t| (t, WHEEL_TIME)));
     }
     pub fn zoom_to(&mut self, r: Rect, at: Pos2, zoom: f32, time: Option<(f64, f64)>) {
+        self.by_hand = true;
         let zoom = clamp(zoom);
         let (screen, world) = (at - r.center(), self.to_board(r, at));
         let to = Camera { zoom, centre: world - screen / zoom };
@@ -104,13 +108,21 @@ impl View {
     pub fn go(&mut self, to: Camera, start: f64) {
         self.anim = Some(Anim { kind: Kind::Free, start, time: FRAME_TIME, from: self.now, to });
     }
+    pub fn set(&mut self, to: Camera) {
+        self.anim = None;
+        self.now = to;
+    }
     /// The view in which `b` fills the window.
     pub fn fit(r: Rect, b: Rect) -> Camera {
-        let room = r.size() * (1.0 - 2.0 * MARGIN);
+        Self::fill(r.shrink2(r.size() * MARGIN), b)
+    }
+    /// The same without air around it.
+    pub fn fill(r: Rect, b: Rect) -> Camera {
+        let room = r.size();
         Camera { zoom: clamp((room.x / b.width().max(1e-3)).min(room.y / b.height().max(1e-3))), centre: b.center() }
     }
     pub fn load(v: [f32; 3]) -> Self {
-        if v.iter().all(|x| x.is_finite()) { Self { now: Camera { zoom: clamp(v[0]), centre: pos2(v[1], v[2]) }, anim: None } } else { Self::default() }
+        if v.iter().all(|x| x.is_finite()) { Self { now: Camera { zoom: clamp(v[0]), centre: pos2(v[1], v[2]) }, by_hand: false, anim: None } } else { Self::default() }
     }
 }
 

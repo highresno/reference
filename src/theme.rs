@@ -25,6 +25,8 @@ pub struct Tokens {
     pub halo: Color32,
     pub dim: Color32,
     pub note: Color32,
+    /// Behind see-through pictures that would not stand out from the board.
+    pub plate: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -49,6 +51,7 @@ pub const DARK: Tokens = Tokens {
     halo: Color32::from_rgba_premultiplied(0, 0, 0, 140),
     dim: Color32::from_rgba_premultiplied(0, 0, 0, 150),
     note: hex(0x2B2B30),
+    plate: hex(0xD9D9DF),
 };
 pub const LIGHT: Tokens = Tokens {
     dark: false,
@@ -68,6 +71,7 @@ pub const LIGHT: Tokens = Tokens {
     halo: Color32::from_rgba_premultiplied(200, 200, 200, 200),
     dim: Color32::from_rgba_premultiplied(0, 0, 0, 110),
     note: hex(0xFFFFFF),
+    plate: hex(0x3A3A42),
 };
 
 pub const TEXT_SM: f32 = 12.0;
@@ -116,6 +120,8 @@ pub mod icon {
     pub const MOON: char = '\u{e11e}';
     pub const FILE: char = '\u{e0c0}';
     pub const OPACITY: char = '\u{e59c}';
+    pub const SOLO: char = '\u{e29e}';
+    pub const PLAY: char = '\u{e13c}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {
@@ -132,8 +138,12 @@ pub fn install_fonts(ctx: &egui::Context) {
     add("geist-mono", include_bytes!("../assets/fonts/GeistMono-Regular.ttf"), &[FontFamily::Monospace]);
     add("lucide", include_bytes!("../assets/fonts/lucide.ttf"), &[FontFamily::Name("icons".into())]);
     // anything Geist lacks
-    for family in [medium, FontFamily::Monospace] {
+    for family in [medium.clone(), FontFamily::Monospace] {
         f.families.entry(family).or_default().push("geist".into());
+    }
+    f.font_data.insert("emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/NotoEmoji-Regular.ttf"))));
+    for family in [FontFamily::Proportional, medium, FontFamily::Monospace] {
+        f.families.entry(family).or_default().push("emoji".into());
     }
     ctx.set_fonts(f);
 }

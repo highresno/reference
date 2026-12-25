@@ -1,110 +1,34 @@
-//! The app: one window, one board. What each action does. Drawing is in canvas.rs and chrome.rs.
+//! The app: one window, one board. What each action does. Drawing is in draw.rs and chrome.rs.
 
-use crate::board::{Board, Content, FULL_CROP, Item, ItemId, Media, MediaKind, import_scale, layout_rows, union};
+use crate::board::{FULL_CROP, Item, ItemId, Media, MediaKind, import_scale, union};
 use crate::camera::{Camera, View};
-use crate::canvas::{Canvas, Gesture};
+use crate::canvas::{Canvas, Fitted, Gesture};
 use crate::chrome::Chrome;
-use crate::gpu::{Gpu, Pictures};
-use crate::import::{self, Imported, Progress};
-use crate::keymap::{Action, Keymap, Overrides};
+use crate::doc::{Doc, Next};
+use crate::export::Form;
+use crate::gpu::Gpu;
+use crate::import::{Imported, Progress};
+use crate::keymap::{Action, Keymap};
 use crate::platform::{self, Desktop, DropEvent, Incoming};
-use crate::player::Players;
-use crate::store::{self, BoardState, Recovered, Store, StoreEvent};
+use crate::prefs::Prefs;
+use crate::share::{Copying, Outgoing, OwnCopy};
+use crate::store::{self, Recovered, Store};
 use crate::theme::{self, Tokens};
 use crate::transform::{Kind, Transform};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Context, Pos2, Rect, ViewportCommand, WindowLevel, vec2};
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-const RECENT: usize = 12;
-/// Quiet time after a change before it is written.
-const SETTLE: Duration = Duration::from_millis(500);
-const AUTOSAVE: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Prefs {
-    pub dark: bool,
-    pub on_top: bool,
-    pub opacity: f32,
-    pub keys: Overrides,
-    pub recent: Vec<PathBuf>,
-    pub folders: Vec<PathBuf>,
-    pub panel: bool,
-}
-impl Default for Prefs {
-    fn default() -> Self {
-        Self { dark: true, on_top: true, opacity: 1.0, keys: Overrides::default(), recent: vec![], folders: vec![], panel: false }
-    }
-}
-impl Prefs {
-    fn file() -> PathBuf {
-        crate::paths::data().join("settings.json")
-    }
-    pub fn load() -> Self {
-        std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
-    }
-    pub fn save(&self) {
-        let part = Self::file().with_extension(format!("{}.part", std::process::id()));
-        if let Ok(b) = serde_json::to_vec_pretty(self)
-            && std::fs::write(&part, b).is_ok()
-        {
-            let _ = std::fs::rename(part, Self::file());
-        }
-    }
-}
-
-/// An open board with everything that belongs to it.
-pub struct Doc {
-    pub store: Store,
-    pub board: Board,
-    pub pictures: Pictures,
-    pub players: Players,
-    pub path: Option<PathBuf>,
-    /// Folders things came from, for where to save.
-    pub folders: Vec<PathBuf>,
-    pub saved: u64,
-    remembered: u64,
-    changed_at: Instant,
-    last_seen: u64,
-    last_save: Instant,
-    save_took: Duration,
-    saving: bool,
-}
-
-impl Doc {
-    fn new(gpu: &Arc<Gpu>, ctx: &Context, store: Store, items: Vec<Item>, path: Option<PathBuf>) -> Self {
-        let now = Instant::now();
-        Self {
-            pictures: Pictures::new(gpu.clone(), &store, ctx),
-            players: Players::new(gpu.clone(), &store, ctx),
-            board: Board::new(items),
-            store,
-            path,
-            folders: vec![],
-            saved: 0,
-            remembered: 0,
-            changed_at: now,
-            last_seen: 0,
-            last_save: now,
-            save_took: Duration::ZERO,
-            saving: false,
-        }
-    }
-    pub fn media(&self, item: &Item) -> Option<Arc<Media>> {
-        self.store.media(item.media()?)
-    }
-    pub fn unsaved(&self) -> bool {
-        self.board.revision != self.saved
-    }
-    pub fn name(&self) -> String {
-        self.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "Unsaved board".into(), |n| n.to_string_lossy().into_owned())
-    }
+/// Only some of the board is shown.
+pub struct Solo {
+    pub items: HashSet<ItemId>,
+    /// What came after it began belongs to it too.
+    from: ItemId,
+    /// The view to go back to.
+    view: Camera,
 }
 
 pub struct Toast {
@@ -129,13 +53,21 @@ pub struct App {
     pub drop_over: bool,
     pub click_through: bool,
     pub performance: bool,
-    pub solo: HashSet<ItemId>,
+    pub clean: bool,
+    pub solo: Option<Solo>,
     was_focused: bool,
-    drops: Receiver<DropEvent>,
-    arrived: (Sender<Imported>, Receiver<Imported>),
-    closing: Vec<std::thread::JoinHandle<()>>,
+    pub drops: Receiver<DropEvent>,
+    pub arrived: (Sender<Imported>, Receiver<Imported>),
+    /// Boards being written after they were left, with where they go.
+    pub closing: Vec<(Option<PathBuf>, std::thread::JoinHandle<()>)>,
+    pub next: Option<Next>,
+    pub leaving: bool,
     /// What we put on the clipboard ourselves, to paste it back with size and place.
-    own_copy: Option<(u64, Vec<Item>)>,
+    pub own_copy: Option<OwnCopy>,
+    pub copying: Option<Copying>,
+    pub outgoing: Option<Outgoing>,
+    /// Where on the board the dragged items were taken hold of.
+    pub taken_at: Option<Pos2>,
     pub frames: std::collections::VecDeque<f32>,
     last_f: f64,
     pub release_pointer: bool,
@@ -164,6 +96,7 @@ impl App {
         });
         desktop.set_opacity(prefs.opacity);
         let left_behind = store::left_behind();
+        store::tidy();
         let wake = ctx.clone();
         let store = Store::create(move || wake.request_repaint())?;
         let mut app = Self {
@@ -181,12 +114,18 @@ impl App {
             drop_over: false,
             click_through: false,
             performance: false,
-            solo: HashSet::new(),
+            clean: false,
+            solo: None,
             was_focused: true,
             drops,
             arrived: unbounded(),
             closing: vec![],
+            next: None,
+            leaving: false,
             own_copy: None,
+            copying: None,
+            outgoing: None,
+            taken_at: None,
             frames: Default::default(),
             last_f: -10.0,
             release_pointer: false,
@@ -217,7 +156,7 @@ impl App {
         self.toast(text, true);
     }
     fn toast(&mut self, text: String, bad: bool) {
-        let until = self.time() + if bad { 7.0 } else { 2.2 };
+        let until = self.time() + if bad { 7.0 } else { 1.8 + text.chars().count() as f64 * 0.05 };
         self.toasts.retain(|t| t.text != text);
         self.toasts.push(Toast { text, until, bad });
         if self.toasts.len() > 4 {
@@ -226,415 +165,21 @@ impl App {
         self.ctx.request_repaint();
     }
 
-    // ---------- boards ----------
-
-    fn state(&self) -> BoardState {
-        let c = self.view.target();
-        BoardState { items: self.doc.board.items().iter().map(|i| (**i).clone()).collect(), camera: Some([c.zoom, c.centre.x, c.centre.y]) }
-    }
-
-    fn replace(&mut self, doc: Doc, view: Option<View>) {
-        self.settle_gesture(false);
-        let old = std::mem::replace(&mut self.doc, doc);
-        self.shut(old);
-        self.solo.clear();
-        self.own_copy = None;
-        self.canvas = Canvas::default();
-        self.imports.clear();
-        self.arrived = unbounded();
-        self.view = view.unwrap_or_default();
-        let title = format!("{} - Reference", self.doc.name());
-        self.ctx.send_viewport_cmd(ViewportCommand::Title(title));
-    }
-
-    /// Write what is left and let go of a board, without holding up the window.
-    fn shut(&mut self, doc: Doc) {
-        let state = BoardState { items: doc.board.items().iter().map(|i| (**i).clone()).collect(), camera: None };
-        let Doc { store, board, pictures, players, path, saved, .. } = doc;
-        drop((pictures, players));
-        let work = move || {
-            let mut keep = false;
-            if board.revision != saved {
-                store.remember(&state);
-                keep = true;
-                if let Some(p) = path {
-                    store.save(p, &state, board.revision);
-                    while let Ok(e) = store.events.recv_timeout(Duration::from_secs(120)) {
-                        match e {
-                            StoreEvent::Saved { revision, .. } if revision == board.revision => {
-                                keep = false;
-                                break;
-                            }
-                            StoreEvent::Saved { .. } => {}
-                            StoreEvent::SaveFailed(_) => break,
-                        }
-                    }
-                }
-            }
-            // not saved anywhere: it is offered on the start screen
-            store.close(keep && !state.items.is_empty());
-        };
-        if let Ok(h) = std::thread::Builder::new().name("closing".into()).spawn(work) {
-            self.closing.push(h);
-        }
-    }
-
-    pub fn open(&mut self, path: &Path) {
-        // a board that was closed a moment ago may still be on its way to disk
-        for h in self.closing.drain(..) {
-            let _ = h.join();
-        }
-        let wake = self.ctx.clone();
-        match Store::open(path, move || wake.request_repaint()) {
-            Ok((store, state)) => {
-                let doc = Doc::new(&self.gpu, &self.ctx, store, state.items, Some(path.into()));
-                self.replace(doc, state.camera.map(View::load));
-                self.used(path);
-                if state.camera.is_none() {
-                    self.canvas.frame_when_shown = true;
-                }
-            }
-            Err(e) => {
-                self.prefs.recent.retain(|p| p != path);
-                self.complain(format!("{}: {e}", path.file_name().unwrap_or_default().to_string_lossy()));
-            }
-        }
-    }
-    pub fn resume(&mut self, n: usize) {
-        if n >= self.left_behind.len() {
-            return;
-        }
-        let found = self.left_behind.remove(n);
-        let wake = self.ctx.clone();
-        match Store::resume(&found, move || wake.request_repaint()) {
-            Ok((store, state)) => {
-                let mut doc = Doc::new(&self.gpu, &self.ctx, store, state.items, found.project.clone());
-                doc.board.revision = 1; // it differs from the project file
-                doc.remembered = 1;
-                self.replace(doc, None);
-                self.canvas.frame_when_shown = true;
-            }
-            Err(e) => self.complain(e),
-        }
-    }
-    fn new_board(&mut self) {
-        let wake = self.ctx.clone();
-        match Store::create(move || wake.request_repaint()) {
-            Ok(store) => {
-                let doc = Doc::new(&self.gpu, &self.ctx, store, vec![], None);
-                self.replace(doc, None);
-            }
-            Err(e) => self.complain(e),
-        }
-    }
-    fn used(&mut self, path: &Path) {
-        self.prefs.recent.retain(|p| p != path);
-        self.prefs.recent.insert(0, path.into());
-        self.prefs.recent.truncate(RECENT);
-        if let Some(d) = path.parent() {
-            self.prefs.folders.retain(|p| p != d);
-            self.prefs.folders.insert(0, d.into());
-            self.prefs.folders.truncate(6);
-        }
-        self.prefs.save();
-    }
-
-    pub fn save_to(&mut self, path: PathBuf) {
-        let mut path = path;
-        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case(store::EXTENSION)) {
-            let mut s = path.into_os_string();
-            s.push(format!(".{}", store::EXTENSION));
-            path = s.into();
-        }
-        self.used(&path);
-        self.doc.path = Some(path.clone());
-        self.ctx.send_viewport_cmd(ViewportCommand::Title(format!("{} - Reference", self.doc.name())));
-        self.write(path);
-    }
-    fn write(&mut self, path: PathBuf) {
-        self.doc.saving = true;
-        self.doc.last_save = Instant::now();
-        self.doc.remembered = self.doc.board.revision;
-        self.doc.store.save(path, &self.state(), self.doc.board.revision);
-    }
-
-    /// Folders worth saving in, best first: where the media came from, then where boards were saved before.
-    pub fn save_folders(&self) -> Vec<PathBuf> {
-        let dull = [dirs::download_dir(), dirs::desktop_dir(), Some(std::env::temp_dir()), Some(crate::paths::data())];
-        let mut out: Vec<PathBuf> = Vec::new();
-        for f in &self.doc.folders {
-            if dull.iter().flatten().any(|d| f.starts_with(d)) {
-                continue;
-            }
-            for p in project_folders(f) {
-                if !out.contains(&p) {
-                    out.push(p);
-                }
-            }
-        }
-        for p in &self.prefs.folders {
-            if !out.contains(p) && p.exists() {
-                out.push(p.clone());
-            }
-        }
-        if out.is_empty() {
-            out.extend(dirs::document_dir().or_else(dirs::home_dir));
-        }
-        out.truncate(6);
-        out
-    }
-
-    /// Writing in the background: the working copy soon after every change, the project file a little later.
-    fn keep_saved(&mut self) {
-        while let Ok(e) = self.doc.store.events.try_recv() {
-            match e {
-                StoreEvent::Saved { path, took, revision } => {
-                    self.doc.saving = false;
-                    self.doc.saved = revision;
-                    self.doc.save_took = took;
-                    if self.doc.path.as_ref() != Some(&path) {
-                        self.complain(format!("The file was changed by someone else. Saved beside it as {}", path.file_name().unwrap_or_default().to_string_lossy()));
-                        self.used(&path);
-                        self.doc.path = Some(path);
-                    }
-                }
-                StoreEvent::SaveFailed(e) => {
-                    self.doc.saving = false;
-                    self.complain(format!("Not saved: {e}"));
-                }
-            }
-        }
-        let d = &mut self.doc;
-        if d.board.revision != d.last_seen {
-            d.last_seen = d.board.revision;
-            d.changed_at = Instant::now();
-        }
-        if self.canvas.busy() || !(d.remembered != d.board.revision || d.unsaved() && d.path.is_some()) {
-            return;
-        }
-        let quiet = d.changed_at.elapsed();
-        if quiet < SETTLE {
-            self.ctx.request_repaint_after(SETTLE - quiet);
-            return;
-        }
-        if d.remembered != d.board.revision {
-            d.remembered = d.board.revision;
-            let state = self.state();
-            self.doc.store.remember(&state);
-        }
-        let d = &self.doc;
-        if let Some(path) = d.path.clone().filter(|_| d.unsaved() && !d.saving) {
-            // a board that takes long to write is written less often
-            let pause = AUTOSAVE.max(d.save_took * 10);
-            match pause.checked_sub(d.last_save.elapsed()) {
-                None | Some(Duration::ZERO) => self.write(path),
-                Some(left) => self.ctx.request_repaint_after(left),
-            }
-        }
-    }
-
-    // ---------- in ----------
-
-    pub fn take_in(&mut self, incoming: Incoming, at: Pos2) {
-        if incoming.is_empty() {
-            self.say("Nothing to paste");
-            return;
-        }
-        let (send, ctx) = (self.arrived.0.clone(), self.ctx.clone());
-        let p = import::start(&self.doc.store, incoming, at, move |i| {
-            let _ = send.send(i);
-            ctx.request_repaint();
-        });
-        self.imports.push(p);
-    }
-
-    fn place(&mut self, found: Imported) {
-        if let Some(b) = found.board {
-            if self.doc.board.items().is_empty() {
-                self.open(&b);
-            } else if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).arg(b).spawn();
-            }
-            return;
-        }
-        for f in found.folders {
-            if !self.doc.folders.contains(&f) {
-                self.doc.folders.push(f);
-            }
-        }
-        let first = self.doc.board.items().is_empty();
-        let mut items: Vec<Item> = Vec::new();
-        for m in &found.media {
-            let k = import_scale(m.width, m.height);
-            let name = Path::new(&m.name).file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            items.push(Item {
-                id: self.doc.board.new_id(),
-                content: Content::Media(m.hash.clone()),
-                name,
-                x: 0.0,
-                y: 0.0,
-                w: m.width,
-                h: m.height,
-                sx: k,
-                sy: k,
-                rot: 0.0,
-                crop: FULL_CROP,
-                group: 0,
-            });
-        }
-        if let Some(text) = found.note {
-            items.push(self.note(text));
-        }
-        if !items.is_empty() {
-            log::info!("added {} items", items.len());
-            layout_rows(&mut items, found.at);
-            // pasted twice in the same place: beside each other, not hidden
-            while items.len() == 1 && self.doc.board.items().iter().any(|i| (i.centre() - items[0].centre()).length() < 1.0) {
-                let c = items[0].centre() + vec2(32.0, 32.0);
-                items[0].set_centre(c);
-            }
-            self.doc.board.add(items);
-            if first {
-                self.canvas.frame_when_shown = true;
-            }
-        }
-        match found.errors.as_slice() {
-            [] => {}
-            [one] => self.complain(one.clone()),
-            [one, rest @ ..] => self.complain(format!("{one} (and {} more)", rest.len())),
-        }
-    }
-
-    pub fn note(&mut self, text: String) -> Item {
-        Item {
-            id: self.doc.board.new_id(),
-            content: Content::Note(text),
-            name: "Note".into(),
-            x: 0.0,
-            y: 0.0,
-            w: 320.0,
-            h: 64.0,
-            sx: 1.0,
-            sy: 1.0,
-            rot: 0.0,
-            crop: FULL_CROP,
-            group: 0,
-        }
-    }
-
-    fn receive(&mut self, area: Rect) {
-        while let Ok(e) = self.drops.try_recv() {
-            match e {
-                DropEvent::Over => self.drop_over = true,
-                DropEvent::Left => self.drop_over = false,
-                DropEvent::Dropped(incoming, at) => {
-                    self.drop_over = false;
-                    let k = self.ctx.pixels_per_point();
-                    let at = self.view.to_board(area, Pos2::new(at[0] / k, at[1] / k));
-                    self.take_in(incoming, at);
-                }
-            }
-        }
-        // where the window library takes the drop (not Windows)
-        let files: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !files.is_empty() {
-            let at = self.pointer_on_board(area);
-            self.take_in(Incoming { files, ..Default::default() }, at);
-        }
-        while let Ok(i) = self.arrived.1.try_recv() {
-            self.place(i);
-        }
-        self.imports.retain(|p| p.total.load(Ordering::Relaxed) == 0 || p.done.load(Ordering::Relaxed) < p.total.load(Ordering::Relaxed));
-        if self.arrived.1.is_empty() && !self.imports.is_empty() {
-            self.ctx.request_repaint_after(Duration::from_millis(100));
-        }
-    }
-
-    /// The pointer when it is over the window, else the middle of the view.
-    pub fn pointer_on_board(&self, area: Rect) -> Pos2 {
-        let p = self.ctx.pointer_latest_pos().filter(|p| area.contains(*p)).unwrap_or(area.center());
-        self.view.to_board(area, p)
-    }
-
-    // ---------- out ----------
-
-    fn copy(&mut self, as_image: bool, file_only: bool) -> bool {
-        let items: Vec<Arc<Item>> = self.doc.board.selected().cloned().collect();
-        if items.is_empty() {
-            return false;
-        }
-        let result = crate::export::offer(&self.doc.store, &items, as_image).and_then(|mut o| {
-            if file_only {
-                o = platform::Offer { files: o.files, ..Default::default() };
-            }
-            platform::clipboard_write(&o)
-        });
-        match result {
-            Ok(()) => {
-                self.own_copy = (!as_image && !file_only).then(|| (platform::clipboard_stamp(), items.iter().map(|i| (**i).clone()).collect()));
-                let what = match items.as_slice() {
-                    [one] => one.name.clone(),
-                    many => format!("{} items", many.len()),
-                };
-                self.say(format!("Copied {what}"));
-                true
-            }
-            Err(e) => {
-                self.complain(format!("Not copied: {e}"));
-                false
-            }
-        }
-    }
-
-    fn paste(&mut self, area: Rect) {
-        let at = self.pointer_on_board(area);
-        if let Some((stamp, items)) = &self.own_copy
-            && *stamp == platform::clipboard_stamp()
-        {
-            let mut items = self.doc.board.with_new_ids(items.clone());
-            if let Some(b) = union(items.iter().map(|i| i.bounds())) {
-                for i in &mut items {
-                    i.set_centre(i.centre() + (at - b.center()));
-                }
-            }
-            self.doc.board.add(items);
-            return;
-        }
-        self.take_in(platform::clipboard_read(), at);
-    }
-
-    /// The pointer left the window with something in hand: other programs can take it.
-    pub fn drag_out(&mut self) {
-        let items: Vec<Arc<Item>> = self.doc.board.selected().cloned().collect();
-        let mut files = Vec::new();
-        for i in &items {
-            if let Some(m) = self.doc.media(i) {
-                match crate::export::file(&self.doc.store, i, &m) {
-                    Ok(f) => files.push(f),
-                    Err(e) => self.complain(format!("{}: {e}", i.name)),
-                }
-            }
-        }
-        self.release_pointer = true;
-        if files.is_empty() {
-            return;
-        }
-        if let Err(e) = self.desktop.drag_out(&files) {
-            self.complain(e);
-        }
-        self.ctx.request_repaint();
-    }
-
     // ---------- actions ----------
 
     pub fn start(&mut self, kind: Kind, area: Rect) {
-        let from = self.pointer_on_board(area);
         let items = self.doc.board.selected().cloned().collect();
         self.doc.board.begin();
-        match Transform::new(kind, true, items, from, None) {
+        match self.following(kind, items, area) {
             Some(t) => self.canvas.gesture = Gesture::Transform(t),
             None => self.doc.board.cancel(),
         }
+    }
+    /// A transform that follows the pointer without a button.
+    pub fn following(&self, kind: Kind, items: Vec<Arc<Item>>, area: Rect) -> Option<Transform> {
+        let mut t = Transform::new(kind, true, items, self.pointer_on_board(area), None)?;
+        t.waiting = self.ctx.pointer_latest_pos().is_none_or(|p| !area.contains(p));
+        Some(t)
     }
     pub fn settle_gesture(&mut self, keep: bool) {
         if keep {
@@ -648,14 +193,29 @@ impl App {
     }
 
     pub fn focus(&mut self, area: Rect, everything: bool) {
-        let b = &self.doc.board;
-        let all = || if self.solo.is_empty() { b.bounds() } else { union(b.items().iter().filter(|i| self.solo.contains(&i.id)).map(|i| i.bounds())) };
-        let target = if everything { all() } else { b.selection_bounds().or_else(all) };
-        if let Some(t) = target {
+        let one = if everything { None } else { self.doc.board.selection_bounds() };
+        self.fit_to(area, one.map_or(Fitted::Everything, Fitted::Part));
+        self.canvas.before_focus = None;
+    }
+    /// Go there, and stay fitted when the window changes size, until the user pans or zooms.
+    pub fn fit_to(&mut self, area: Rect, what: Fitted) {
+        if let Some(to) = self.camera_for(area, what) {
             let now = self.time();
-            self.view.go(self.fit(area, t), now);
-            self.canvas.before_focus = None;
+            self.view.go(to, now);
+            self.view.by_hand = false;
+            self.canvas.fitted = Some(what);
+            self.canvas.fitted_in = Some((area, self.prefs.panel));
         }
+    }
+    pub fn camera_for(&self, area: Rect, what: Fitted) -> Option<Camera> {
+        match what {
+            Fitted::Everything => Some(self.fit(area, self.shown_bounds()?)),
+            Fitted::Part(b) => Some(self.fit(area, b)),
+            Fitted::Filling(b) => Some(View::fill(area, b)),
+        }
+    }
+    pub fn shown_bounds(&self) -> Option<Rect> {
+        union(self.doc.board.items().iter().filter(|i| self.shown(i.id)).map(|i| i.bounds()))
     }
     /// `b` as large as it can be in what the bar and the media panel leave free.
     pub fn fit(&self, area: Rect, b: Rect) -> Camera {
@@ -681,15 +241,16 @@ impl App {
             self.say("Select something first");
             return;
         }
-        if !matches!(self.canvas.gesture, Gesture::None | Gesture::Crop { .. }) {
-            self.settle_gesture(true);
+        // saving does not interrupt writing
+        if self.canvas.note.is_some() && a != Save {
+            self.finish_note();
         }
-        if matches!(self.canvas.gesture, Gesture::Crop { .. }) && a != Crop {
+        if !matches!(self.canvas.gesture, Gesture::None) && !(a == Crop && matches!(self.canvas.gesture, Gesture::Crop { .. })) {
             self.settle_gesture(true);
         }
         let now = self.time();
         match a {
-            New => self.new_board(),
+            New => self.go(Next::New),
             Open => {
                 let dir = self.prefs.folders.first().cloned();
                 let mut d = rfd::FileDialog::new().add_filter("Reference board", &[store::EXTENSION]);
@@ -697,16 +258,14 @@ impl App {
                     d = d.set_directory(dir);
                 }
                 if let Some(p) = d.pick_file() {
-                    self.open(&p);
+                    self.go(Next::Open(p));
                 }
             }
-            Save => match self.doc.path.clone() {
-                Some(p) => {
-                    self.write(p);
-                    self.say("Saved");
+            Save => {
+                if !self.save() {
+                    self.chrome.ask_save(&self.doc, self.save_folders());
                 }
-                None => self.chrome.ask_save(&self.doc, self.save_folders()),
-            },
+            }
             SaveAs => self.chrome.ask_save(&self.doc, self.save_folders()),
             Import => {
                 if let Some(files) = rfd::FileDialog::new().pick_files() {
@@ -724,20 +283,11 @@ impl App {
                     self.say("Nothing to redo");
                 }
             }
-            Cut => {
-                if self.copy(false, false) {
-                    self.doc.board.delete_selected();
-                }
-            }
-            Copy => {
-                self.copy(false, false);
-            }
-            CopyImage => {
-                self.copy(true, false);
-            }
-            CopyFile => {
-                self.copy(false, true);
-            }
+            Cut => self.copy(Form::All, true),
+            Copy => self.copy(Form::All, false),
+            CopyImage => self.copy(Form::Image, false),
+            CopyFile => self.copy(Form::File, false),
+            CopyOutlines => self.copy(Form::Outlines, false),
             Paste => self.paste(area),
             SelectAll => self.doc.board.selection = self.doc.board.items().iter().filter(|i| self.shown(i.id)).map(|i| i.id).collect(),
             SelectVectors => {
@@ -795,14 +345,15 @@ impl App {
                 self.doc.board.arrange();
                 self.focus(area, self.doc.board.selection.len() < 2);
             }
+            SameHeight => {
+                self.doc.board.same_height();
+                self.focus(area, false);
+            }
             Front => self.doc.board.reorder_selected(true),
             Back => self.doc.board.reorder_selected(false),
             Note => {
                 let at = self.pointer_on_board(area);
                 let mut n = self.note(String::new());
-                // readable where you are, however far out that is
-                let k = 1.0 / self.view.now.zoom.max(1e-4);
-                (n.sx, n.sy) = (k, k);
                 n.set_centre(at);
                 let id = n.id;
                 self.doc.board.begin();
@@ -835,15 +386,20 @@ impl App {
                 self.view.zoom_to(area, at, n / of / self.ctx.pixels_per_point(), Some((now, theme::FRAME_TIME)));
             }
             Solo => {
-                if self.solo.is_empty() || self.solo != self.doc.board.selection && !self.doc.board.selection.is_empty() {
-                    if self.doc.board.selection.is_empty() {
-                        self.say("Select something first");
-                    } else {
-                        self.solo = self.doc.board.selection.clone();
+                let picked = self.doc.board.selection.clone();
+                match &mut self.solo {
+                    // something else than all of it: only that
+                    Some(s) if !picked.is_empty() && picked != s.items => {
+                        s.items = picked;
+                        s.from = self.doc.board.next();
                         self.focus(area, true);
                     }
-                } else {
-                    self.solo.clear();
+                    Some(_) => self.end_solo(),
+                    None if picked.is_empty() => self.say("Select something first"),
+                    None => {
+                        self.solo = Some(self::Solo { items: picked, from: self.doc.board.next(), view: self.view.target() });
+                        self.focus(area, true);
+                    }
                 }
             }
             Play => {
@@ -858,7 +414,10 @@ impl App {
                 }
             }
             FrameBack | FrameOn => {
-                let videos: Vec<Arc<Media>> = self.doc.board.selected().filter_map(|i| self.doc.media(i)).filter(|m| m.kind == MediaKind::Video).collect();
+                let videos: Vec<Arc<Media>> = self.doc.board.selected().filter_map(|i| self.doc.media(i)).filter(|m| m.fps > 0.0).collect();
+                if videos.is_empty() {
+                    self.next_item(area, a == FrameOn);
+                }
                 for m in videos {
                     let step = 1.0 / m.fps.max(1.0);
                     self.doc.players.step(&m, if a == FrameOn { step } else { -step });
@@ -880,6 +439,35 @@ impl App {
                 self.doc.board.edit_selected(|i| i.set_centre(i.centre() + d));
             }
             Search => self.chrome.ask_search(),
+            Opacity => self.chrome.ask_opacity(area.right_top()),
+            CleanView => self.clean = !self.clean,
+            FitWindow => {
+                if let Some(b) = self.doc.board.selection_bounds() {
+                    // as large as it looks now, and no larger than fits on the screen
+                    let screen = self.ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0)) * 0.9;
+                    let want = b.size() * self.view.target().zoom;
+                    let k = (screen.x / want.x).min(screen.y / want.y).min(1.0).max(160.0 / want.x).max(120.0 / want.y);
+                    self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(want * k));
+                    self.fit_to(area, Fitted::Filling(b));
+                }
+            }
+            Relink => {
+                let lost = self.doc.board.selected().filter_map(|i| self.doc.media(i)).find(|m| self.doc.store.missing(m));
+                let Some(m) = lost else {
+                    self.say("Nothing is missing");
+                    return;
+                };
+                if let Some(p) = rfd::FileDialog::new().set_file_name(&m.name).pick_file() {
+                    match self.doc.store.relink(&m.hash, &p) {
+                        Ok(()) => {
+                            self.doc.pictures.failed.remove(&m.hash);
+                            self.doc.players.retry(&m.hash);
+                            self.doc.board.edit(|_| {});
+                        }
+                        Err(e) => self.complain(e),
+                    }
+                }
+            }
             Panel => {
                 self.prefs.panel = !self.prefs.panel;
                 self.prefs.save();
@@ -909,15 +497,15 @@ impl App {
             Reveal => {
                 let first = self.doc.board.selected().next().cloned();
                 if let Some(m) = first.and_then(|i| self.doc.media(&i)) {
-                    match self.doc.store.file(&m.hash) {
+                    match self.doc.store.give(&m.hash) {
                         Ok(p) => platform::reveal(&p),
                         Err(e) => self.complain(e),
                     }
                 }
             }
             OpenLink => {
-                let link = self.doc.board.selected().find_map(|i| self.doc.media(i)?.url.clone());
-                match link.filter(|l| l.starts_with("http")) {
+                let link = self.doc.board.selected().find_map(|i| self.link_of(i));
+                match link {
                     Some(l) => self.ctx.open_url(egui::OpenUrl::new_tab(l)),
                     None => self.say("This did not come from a link"),
                 }
@@ -927,8 +515,53 @@ impl App {
         self.ctx.request_repaint();
     }
 
+    /// Where on the web it came from.
+    pub fn link_of(&self, item: &Item) -> Option<String> {
+        let link = match &item.content {
+            crate::board::Content::Note(t) => t.split_whitespace().find(|w| w.starts_with("http")).map(str::to_string),
+            crate::board::Content::Media(_) => self.doc.media(item)?.url.clone(),
+        };
+        link.filter(|l| l.starts_with("https://") || l.starts_with("http://"))
+    }
+
     pub fn shown(&self, id: ItemId) -> bool {
-        self.solo.is_empty() || self.solo.contains(&id)
+        self.solo.as_ref().is_none_or(|s| s.items.contains(&id) || id >= s.from)
+    }
+    pub fn end_solo(&mut self) {
+        if let Some(s) = self.solo.take() {
+            let now = self.time();
+            self.view.go(s.view, now);
+            self.canvas.fitted = None;
+        }
+    }
+    /// Solo with nothing left in it would look like a lost board.
+    fn watch_solo(&mut self) {
+        if self.solo.is_some() && !self.doc.board.items().iter().any(|i| self.shown(i.id)) {
+            self.end_solo();
+        }
+    }
+    /// One picture after the other, in reading order.
+    fn next_item(&mut self, area: Rect, on: bool) {
+        // with one item alone on screen the next one takes its place
+        let alone = self.solo.as_ref().is_some_and(|s| s.items.len() == 1);
+        let order = self.doc.board.reading_order(|i| alone || self.shown(i.id));
+        if order.is_empty() {
+            return;
+        }
+        let at = order.iter().position(|i| self.doc.board.is_selected(i.id));
+        let to = match (at, on) {
+            (Some(n), true) => (n + 1) % order.len(),
+            (Some(n), false) => (n + order.len() - 1) % order.len(),
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+        };
+        let id = order[to].id;
+        self.doc.board.selection = [id].into();
+        if alone && let Some(s) = &mut self.solo {
+            s.items = [id].into();
+            s.from = ItemId::MAX;
+        }
+        self.focus(area, false);
     }
 
     pub fn apply_on_top(&self) {
@@ -937,6 +570,17 @@ impl App {
 
     fn watch_focus(&mut self) {
         let focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        // as in Create: what follows the pointer is let go when another program takes over
+        if self.was_focused && !focused && self.bench.is_none() {
+            match &self.canvas.gesture {
+                Gesture::Transform(t) => {
+                    let modal = t.modal;
+                    self.settle_gesture(!modal);
+                }
+                Gesture::None | Gesture::Crop { .. } => {}
+                _ => self.canvas.gesture = Gesture::None,
+            }
+        }
         if self.click_through && focused && !self.was_focused {
             self.click_through = false;
             self.ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
@@ -945,48 +589,6 @@ impl App {
         }
         self.was_focused = focused;
     }
-}
-
-/// `X:\Job\Assets\Refs` says `X:\Job\Assets\Refs`, then the project above it.
-fn project_folders(from: &Path) -> Vec<PathBuf> {
-    const INSIDE: &[&str] = &[
-        "ref",
-        "refs",
-        "reference",
-        "references",
-        "referanser",
-        "image",
-        "images",
-        "bilder",
-        "assets",
-        "media",
-        "footage",
-        "video",
-        "videos",
-        "vector",
-        "vectors",
-        "vektor",
-        "svg",
-        "inspiration",
-        "inspirasjon",
-        "moodboard",
-        "png",
-        "jpg",
-        "gif",
-    ];
-    let mut out = vec![];
-    let mut p = from;
-    while let (Some(name), Some(up)) = (p.file_name(), p.parent()) {
-        if !INSIDE.contains(&name.to_string_lossy().to_lowercase().as_str()) || up.parent().is_none() {
-            break;
-        }
-        p = up;
-    }
-    if p != from {
-        out.push(p.to_path_buf());
-    }
-    out.push(from.to_path_buf());
-    out
 }
 
 impl eframe::App for App {
@@ -1023,19 +625,28 @@ impl eframe::App for App {
         }
     }
 
+    /// Also runs while the window is minimised.
+    fn logic(&mut self, _: &Context, _: &mut eframe::Frame) {
+        self.keep_saved();
+        self.watch_closing();
+        self.watch_leaving();
+        self.desktop.keep_opacity(self.prefs.opacity);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let began = Instant::now();
         let area = ui.max_rect();
         self.watch_focus();
         self.receive(area);
+        self.watch_copy();
+        self.watch_out();
+        self.watch_solo();
         self.doc.pictures.begin();
         self.canvas_ui(ui, area);
         self.chrome_ui(ui, area);
         self.doc.pictures.end();
         let zoom = self.view.target().zoom;
         self.doc.players.end(zoom);
-        self.keep_saved();
-        self.closing.retain(|h| !h.is_finished());
         // text that a field copied goes out through the same door as everything else
         let copied = self.ctx.output_mut(|o| {
             let mut text = None;
@@ -1064,29 +675,6 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        self.prefs.save();
-        let wake = self.ctx.clone();
-        // the last board is written before the window's process ends
-        if let Ok(empty) = Store::create(move || wake.request_repaint()) {
-            let doc = Doc::new(&self.gpu, &self.ctx, empty, vec![], None);
-            let old = std::mem::replace(&mut self.doc, doc);
-            self.shut(old);
-            self.doc.store.close(false);
-        }
-        for h in self.closing.drain(..) {
-            let _ = h.join();
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_project_folder_comes_before_its_reference_folder() {
-        let p = project_folders(Path::new("/work/Nike/Assets/Refs"));
-        assert_eq!(p, [PathBuf::from("/work/Nike"), PathBuf::from("/work/Nike/Assets/Refs")]);
-        assert_eq!(project_folders(Path::new("/work/Nike")), [PathBuf::from("/work/Nike")]);
+        self.shut_for_good();
     }
 }

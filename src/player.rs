@@ -19,6 +19,12 @@ const MAX_VIDEOS: usize = 16;
 const MIN_PIXELS: f32 = 40.0;
 /// Videos are never decoded larger than this.
 const MAX_SIDE: u32 = 2048;
+/// ffmpeg is let go when a video has been paused this long.
+const REST: Duration = Duration::from_secs(4);
+/// Small animations are kept decoded up to this size.
+const KEEP: usize = 48 << 20;
+/// Try a broken one again after this.
+const AGAIN: Duration = Duration::from_secs(20);
 const SETTLE: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
@@ -39,20 +45,33 @@ struct Control {
     broken: AtomicBool,
 }
 
+#[derive(PartialEq, Clone, Copy)]
+enum Turn {
+    Show,
+    /// Stop or seek: leave the current stream.
+    Leave,
+    /// Paused for a while: nothing needs to stand ready.
+    Rest,
+}
+
 impl Control {
-    /// Wait until it is time for the next frame. False = stop or seek: leave the current stream.
-    fn wait(&self, until: &mut Instant) -> bool {
+    /// Wait until it is time for the next frame.
+    fn wait(&self, until: &mut Instant) -> Turn {
         let mut w = self.wish.lock().unwrap();
+        let since = Instant::now();
         loop {
             if w.stop || w.seek.is_some() {
-                return false;
+                return Turn::Leave;
             }
             if w.one {
                 w.one = false;
-                return true;
+                return Turn::Show;
             }
             if w.paused {
-                w = self.bell.wait(w).unwrap();
+                if since.elapsed() >= REST {
+                    return Turn::Rest;
+                }
+                w = self.bell.wait_timeout(w, REST).unwrap().0;
                 *until = Instant::now();
                 continue;
             }
@@ -62,10 +81,20 @@ impl Control {
                 if now - *until > Duration::from_millis(250) {
                     *until = now;
                 }
-                return true;
+                return Turn::Show;
             }
             w = self.bell.wait_timeout(w, *until - now).unwrap().0;
         }
+    }
+    /// Until something is wanted again.
+    fn rest(&self) {
+        let mut w = self.wish.lock().unwrap();
+        while w.paused && !w.stop && !w.one && w.seek.is_none() {
+            w = self.bell.wait(w).unwrap();
+        }
+    }
+    fn stopped(&self) -> bool {
+        self.wish.lock().unwrap().stop
     }
     fn set(&self, change: impl FnOnce(&mut Wish)) {
         change(&mut self.wish.lock().unwrap());
@@ -103,7 +132,8 @@ pub struct Players {
     ctx: egui::Context,
     players: HashMap<String, Player>,
     memory: HashMap<String, Memory>,
-    broken: std::collections::HashSet<String>,
+    broken: HashMap<String, Instant>,
+    still: std::collections::HashSet<String>,
     wanted: Vec<(Arc<Media>, f32)>,
     frame: u64,
     zoom: (f32, Option<Instant>),
@@ -117,7 +147,8 @@ impl Players {
             ctx: ctx.clone(),
             players: HashMap::new(),
             memory: HashMap::new(),
-            broken: Default::default(),
+            broken: HashMap::new(),
+            still: Default::default(),
             wanted: Vec::new(),
             frame: 0,
             zoom: (0.0, None),
@@ -126,7 +157,7 @@ impl Players {
 
     /// The moving picture, if it plays. Also says that it is on screen.
     pub fn get(&mut self, media: &Arc<Media>, pixels: f32) -> Option<TextureId> {
-        if pixels >= MIN_PIXELS && !self.broken.contains(&media.hash) {
+        if pixels >= MIN_PIXELS && self.broken.get(&media.hash).is_none_or(|t| t.elapsed() > AGAIN) {
             self.wanted.push((media.clone(), pixels));
         }
         let p = self.players.get_mut(&media.hash)?;
@@ -148,9 +179,11 @@ impl Players {
         let mut wanted = std::mem::take(&mut self.wanted);
         wanted.sort_by(|a, b| b.1.total_cmp(&a.1));
         let (mut animations, mut videos) = (0, 0);
+        self.still.clear();
         for (media, pixels) in wanted {
             let (count, limit) = if media.kind == MediaKind::Video { (&mut videos, MAX_VIDEOS) } else { (&mut animations, MAX_ANIMATIONS) };
             if *count >= limit {
+                self.still.insert(media.hash.clone());
                 continue;
             }
             let side = side_for(&media, pixels, MAX_SIDE);
@@ -178,9 +211,25 @@ impl Players {
         }
         for (hash, p) in &self.players {
             if p.control.broken.load(Ordering::Relaxed) {
-                self.broken.insert(hash.clone());
+                self.broken.insert(hash.clone(), Instant::now());
             }
         }
+        // so it can start afresh
+        let broken = &self.broken;
+        let over: Vec<String> = self.players.keys().filter(|h| broken.get(*h).is_some_and(|t| t.elapsed() < AGAIN)).cloned().collect();
+        for hash in over {
+            if let Some((id, _)) = self.stop(&hash) {
+                self.gpu.free(id, None);
+            }
+        }
+    }
+    /// The file is there again.
+    pub fn retry(&mut self, hash: &str) {
+        self.broken.remove(hash);
+    }
+    /// On screen but standing still: paused, or too many play already.
+    pub fn stands(&self, hash: &str) -> bool {
+        self.still.contains(hash) || !self.playing(hash)
     }
 
     fn start(&mut self, media: &Arc<Media>, side: u32, before: Option<Shown>) {
@@ -194,7 +243,17 @@ impl Players {
             c.paused = memory.paused;
             c.one = true;
         });
-        let job = Job { gpu: self.gpu.clone(), store: self.store.clone(), ctx: self.ctx.clone(), media: media.clone(), control: control.clone(), texture: texture.clone(), w, h };
+        let job = Job {
+            gpu: self.gpu.clone(),
+            store: self.store.clone(),
+            ctx: self.ctx.clone(),
+            media: media.clone(),
+            control: control.clone(),
+            texture: texture.clone(),
+            w,
+            h,
+            written: self.gpu.drawn.load(Ordering::Relaxed).into(),
+        };
         let run = move || {
             let control = job.control.clone();
             let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run())).unwrap_or_else(|_| Err("panic".into()));
@@ -285,13 +344,23 @@ struct Job {
     texture: wgpu::Texture,
     w: u32,
     h: u32,
+    /// Runs ahead of the frames drawn when pictures are written that nobody draws.
+    written: std::cell::Cell<u64>,
 }
+
+const AHEAD: u64 = 4;
 
 impl Job {
     fn run(&self) -> Result<(), String> {
         if self.media.kind == MediaKind::Video { self.video() } else { self.animation() }
     }
     fn show(&self, rgba: &[u8], at: f64) {
+        // what is written waits in memory until a frame is drawn, and none is while the window is minimised
+        while self.gpu.drawn.load(Ordering::Relaxed) + AHEAD < self.written.get() && !self.control.stopped() {
+            self.ctx.request_repaint();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.written.set(self.gpu.drawn.load(Ordering::Relaxed).max(self.written.get()) + 1);
         self.gpu.write(&self.texture, 0, self.w, self.h, rgba);
         self.control.show_at(at);
         self.control.ready.store(true, Ordering::Relaxed);
@@ -307,14 +376,19 @@ impl Job {
         let bytes = self.store.bytes(&self.media.hash)?;
         let mut until = Instant::now();
         let mut from = self.control.at();
+        // all of it from the start, as long as it is small
+        let mut kept: Vec<(Vec<u8>, f64, Duration)> = Vec::new();
+        let most = KEEP / (self.w as usize * self.h as usize * 4).max(1);
         loop {
             let (mut at, mut shown) = (0.0, 0);
             let mut left = false;
+            let whole = from == 0.0;
+            kept.clear();
             for frame in media::frames(&bytes)? {
                 let Ok(frame) = frame else { break };
                 let delay = media::delay(&frame);
                 if at + 1e-6 >= from {
-                    if !self.control.wait(&mut until) {
+                    if self.turn(&mut until) == Turn::Leave {
                         left = true;
                         break;
                     }
@@ -325,6 +399,9 @@ impl Job {
                     let p = media::resize(&p, self.w, self.h, fast_image_resize::FilterType::Bilinear)?;
                     self.show(&p.rgba, at);
                     shown += 1;
+                    if whole && shown <= most {
+                        kept.push((p.rgba, at, delay));
+                    }
                 }
                 at += delay.as_secs_f64();
             }
@@ -338,6 +415,37 @@ impl Job {
                     return Err("no frames".into());
                 }
                 from = 0.0;
+                if whole && kept.len() == shown {
+                    return self.repeat(&kept, until);
+                }
+            }
+        }
+    }
+
+    /// From memory, round and round.
+    fn repeat(&self, frames: &[(Vec<u8>, f64, Duration)], mut until: Instant) -> Result<(), String> {
+        let mut n = 0;
+        loop {
+            let (rgba, at, delay) = &frames[n];
+            if self.turn(&mut until) == Turn::Leave {
+                let Some(t) = self.next() else { return Ok(()) };
+                n = frames.iter().rposition(|f| f.1 <= t + 1e-6).unwrap_or(0);
+                continue;
+            }
+            self.show(rgba, *at);
+            until += *delay;
+            n = (n + 1) % frames.len();
+        }
+    }
+    /// For what costs nothing to keep standing.
+    fn turn(&self, until: &mut Instant) -> Turn {
+        loop {
+            match self.control.wait(until) {
+                Turn::Rest => {
+                    self.control.rest();
+                    *until = Instant::now();
+                }
+                t => return t,
             }
         }
     }
@@ -352,12 +460,16 @@ impl Job {
             from = 0.0;
         }
         loop {
-            let mut child = Running(media::video_stream(&path, self.w, self.h, from, self.media.fps)?);
+            let large = self.media.width * self.media.height > 2.5e6;
+            let mut child = Running(media::video_stream(&path, self.w, self.h, from, self.media.fps, large)?);
             let mut n = 0u32;
             let mut left = false;
+            let mut rested = false;
             while media::read_frame(&mut child.0, &mut buffer) {
-                if !self.control.wait(&mut until) {
-                    left = true;
+                let turn = self.control.wait(&mut until);
+                if turn != Turn::Show {
+                    left = turn == Turn::Leave;
+                    rested = turn == Turn::Rest;
                     break;
                 }
                 until += Duration::from_secs_f64(step);
@@ -365,7 +477,11 @@ impl Job {
                 n += 1;
             }
             drop(child);
-            if left {
+            if rested {
+                self.control.rest();
+                until = Instant::now();
+                from += f64::from(n) * step; // the one that was next
+            } else if left {
                 match self.next() {
                     Some(t) => from = t,
                     None => return Ok(()),

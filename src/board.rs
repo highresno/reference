@@ -42,6 +42,9 @@ pub struct Media {
     /// Large videos stay where they are; everything else lies inside the board file.
     #[serde(default)]
     pub linked: Option<String>,
+    /// The file it was added from.
+    #[serde(default)]
+    pub source: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]
@@ -185,6 +188,10 @@ impl Board {
             self.pending = Some(self.step());
         }
     }
+    /// Everything added from now on has an id from here up.
+    pub fn next(&self) -> ItemId {
+        self.next_id
+    }
     pub fn commit(&mut self) {
         if let Some(before) = self.pending.take()
             && before.items != self.items
@@ -209,8 +216,7 @@ impl Board {
     /// Change the items. Inside `begin`..`commit` it joins that step, otherwise it is a step of its own.
     pub fn edit(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>)) {
         let before = self.pending.is_none().then(|| self.step());
-        change(Arc::make_mut(&mut self.items));
-        self.revision += 1;
+        self.edit_now(change);
         if let Some(before) = before
             && before.items != self.items
         {
@@ -254,6 +260,24 @@ impl Board {
     pub fn add(&mut self, new: Vec<Item>) {
         self.selection = new.iter().map(|i| i.id).collect();
         self.edit(|items| items.extend(new.into_iter().map(Arc::new)));
+    }
+    /// Something that came by itself. If the user is in the middle of something, it is a step before that,
+    /// so giving up the move does not take it away.
+    pub fn arrive(&mut self, new: Vec<Item>) {
+        let Some(before) = self.pending.take() else {
+            self.add(new);
+            return;
+        };
+        let new: Vec<Arc<Item>> = new.into_iter().map(Arc::new).collect();
+        let mut after = before.clone();
+        Arc::make_mut(&mut after.items).extend(new.iter().cloned());
+        self.push(before);
+        self.edit_now(|items| items.extend(new));
+        self.pending = Some(after);
+    }
+    fn edit_now(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>)) {
+        change(Arc::make_mut(&mut self.items));
+        self.revision += 1;
     }
     pub fn delete_selected(&mut self) {
         let gone = self.selection.clone();
@@ -324,29 +348,48 @@ impl Board {
         union(self.selected().map(|i| i.bounds()))
     }
 
-    /// Lay the selected items (or all) out in tidy rows of equal height, around where they are now.
+    /// Row by row, left to right, as it lies now.
+    pub fn reading_order(&self, which: impl Fn(&Item) -> bool) -> Vec<Item> {
+        let mut order: Vec<Item> = self.items.iter().filter(|i| which(i)).map(|i| (**i).clone()).collect();
+        let row = middle_height(&order);
+        order.sort_by(|a, b| (a.y / row).round().total_cmp(&(b.y / row).round()).then(a.x.total_cmp(&b.x)));
+        order
+    }
+
+    /// Lay the selected items (or all) out in tidy rows around where they are now. Notes stay where they
+    /// were written, unless they are selected too.
     pub fn arrange(&mut self) {
-        let ids: Vec<ItemId> = if self.selection.len() > 1 { self.selected().map(|i| i.id).collect() } else { self.items.iter().map(|i| i.id).collect() };
-        let Some(area) = union(self.items.iter().filter(|i| ids.contains(&i.id)).map(|i| i.bounds())) else { return };
-        let mut heights: Vec<f32> = self.items.iter().filter(|i| ids.contains(&i.id)).map(|i| i.bounds().height()).collect();
-        heights.sort_by(f32::total_cmp);
-        let row = heights[heights.len() / 2].max(1.0);
-        // reading order as it lies now, so the result is recognisable
-        let mut order: Vec<Item> = self.items.iter().filter(|i| ids.contains(&i.id)).map(|i| (**i).clone()).collect();
-        order.sort_by(|a, b| ((a.y / row).round(), a.x).partial_cmp(&((b.y / row).round(), b.x)).unwrap_or(std::cmp::Ordering::Equal));
+        let chosen = self.selection.len() > 1;
+        let order = self.reading_order(|i| if chosen { self.selection.contains(&i.id) } else { i.media().is_some() });
+        self.lay_out(order);
+    }
+    /// The selected media as tall as the middle one of them.
+    pub fn same_height(&mut self) {
+        let mut order = self.reading_order(|i| self.selection.contains(&i.id) && i.media().is_some());
+        let row = middle_height(&order);
         for i in &mut order {
             let k = row / i.bounds().height().max(1e-3);
             i.sx *= k;
             i.sy *= k;
         }
+        self.lay_out(order);
+    }
+    fn lay_out(&mut self, mut order: Vec<Item>) {
+        let set: HashSet<ItemId> = order.iter().map(|i| i.id).collect();
+        let Some(area) = union(self.items.iter().filter(|i| set.contains(&i.id)).map(|i| i.bounds())) else { return };
         layout_rows(&mut order, area.center());
-        let set: HashSet<ItemId> = ids.into_iter().collect();
         self.edit_items(&set, |i| {
             if let Some(new) = order.iter().find(|o| o.id == i.id) {
                 *i = new.clone();
             }
         });
     }
+}
+
+fn middle_height(items: &[Item]) -> f32 {
+    let mut heights: Vec<f32> = items.iter().map(|i| i.bounds().height()).collect();
+    heights.sort_by(f32::total_cmp);
+    heights.get(heights.len() / 2).copied().unwrap_or(1.0).max(1.0)
 }
 
 pub fn union(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
@@ -383,7 +426,7 @@ pub fn layout_rows(items: &mut [Item], centre: Pos2) {
 
 #[cfg(test)]
 pub fn test_item(id: ItemId, x: f32, y: f32) -> Item {
-    Item { id, content: Content::Note(String::new()), name: String::new(), x, y, w: 100.0, h: 50.0, sx: 1.0, sy: 1.0, rot: 0.0, crop: FULL_CROP, group: 0 }
+    Item { id, content: Content::Media("x".into()), name: String::new(), x, y, w: 100.0, h: 50.0, sx: 1.0, sy: 1.0, rot: 0.0, crop: FULL_CROP, group: 0 }
 }
 
 #[cfg(test)]
@@ -420,6 +463,36 @@ mod tests {
         assert!(!b.undo());
         b.redo();
         assert_eq!(b.get(1).unwrap().x, 10.0);
+    }
+
+    #[test]
+    fn what_arrives_during_a_move_stays_when_the_move_is_given_up() {
+        let mut b = Board::new(vec![test_item(1, 0.0, 0.0)]);
+        b.select(Some(1), false);
+        b.begin();
+        b.edit_selected(|i| i.x = 50.0);
+        b.arrive(vec![test_item(2, 300.0, 0.0)]);
+        b.edit_selected(|i| i.x = 70.0);
+        b.cancel();
+        assert_eq!((b.items().len(), b.get(1).unwrap().x), (2, 0.0));
+        b.undo();
+        assert_eq!(b.items().len(), 1);
+    }
+
+    #[test]
+    fn arranging_keeps_sizes_and_leaves_notes_alone() {
+        let mut big = test_item(1, 0.0, 0.0);
+        big.sx = 3.0;
+        big.sy = 3.0;
+        let mut note = test_item(3, 5.0, 5.0);
+        note.content = Content::Note("n".into());
+        let mut b = Board::new(vec![big, test_item(2, 10.0, 0.0), note]);
+        b.arrange();
+        assert_eq!((b.get(1).unwrap().sx, b.get(2).unwrap().sx), (3.0, 1.0));
+        assert_eq!(b.get(3).unwrap().x, 5.0);
+        b.selection = [1, 2].into();
+        b.same_height();
+        assert!((b.get(1).unwrap().bounds().height() - b.get(2).unwrap().bounds().height()).abs() < 0.1);
     }
 
     #[test]

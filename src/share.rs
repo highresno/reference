@@ -1,0 +1,344 @@
+//! Between the board and other programs: paste, drop, copy and drag out.
+
+use crate::app::App;
+use crate::board::{Content, FULL_CROP, Item, ItemId, Media, import_scale, layout_rows, union};
+use crate::doc::Next;
+use crate::export::{self, Form, Pick};
+use crate::import::{self, Imported};
+use crate::platform::{self, DropEvent, Incoming, Offer};
+use crossbeam_channel::{Receiver, bounded};
+use egui::{Pos2, Rect, vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+/// Most things are ready within this; then nobody sees that it happened on the side.
+const AT_ONCE: Duration = Duration::from_millis(150);
+
+/// Items on their way to another board, with where to read their media.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Bundle {
+    pub items: Vec<Item>,
+    pub media: Vec<(Media, PathBuf)>,
+}
+
+pub struct OwnCopy {
+    stamp: u64,
+    bundle: Bundle,
+}
+
+/// What a copy became: what goes on the clipboard, and what could not come along.
+pub type Copied = Result<(Offer, Option<Bundle>, Vec<String>), String>;
+
+/// A copy being made. Large pictures take a while.
+pub struct Copying {
+    result: Receiver<Copied>,
+    what: String,
+    cut: HashSet<ItemId>,
+}
+
+/// Files being made ready for another program while the button is held.
+pub struct Outgoing {
+    files: Receiver<(Vec<PathBuf>, Vec<String>)>,
+}
+
+impl App {
+    // ---------- in ----------
+
+    pub fn take_in(&mut self, incoming: Incoming, at: Pos2) {
+        if incoming.is_empty() {
+            self.say("Nothing to paste");
+            return;
+        }
+        let (send, ctx) = (self.arrived.0.clone(), self.ctx.clone());
+        let p = import::start(&self.doc.store, incoming, at, move |i| {
+            let _ = send.send(i);
+            ctx.request_repaint();
+        });
+        self.imports.push(p);
+    }
+
+    pub fn place(&mut self, found: Imported) {
+        if let Some(b) = found.board {
+            if self.doc.board.items().is_empty() {
+                self.go(Next::Open(b));
+            } else if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg(b).spawn();
+            }
+            return;
+        }
+        for f in found.folders {
+            if !self.doc.folders.contains(&f) {
+                self.doc.folders.push(f);
+            }
+        }
+        let first = self.doc.board.items().is_empty();
+        let mut items: Vec<Item> = Vec::new();
+        for m in &found.media {
+            let k = import_scale(m.width, m.height);
+            let name = Path::new(&m.name).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            items.push(Item {
+                id: self.doc.board.new_id(),
+                content: Content::Media(m.hash.clone()),
+                name,
+                x: 0.0,
+                y: 0.0,
+                w: m.width,
+                h: m.height,
+                sx: k,
+                sy: k,
+                rot: 0.0,
+                crop: FULL_CROP,
+                group: 0,
+            });
+        }
+        if let Some(text) = found.note {
+            items.push(self.note(text));
+        }
+        if !items.is_empty() {
+            log::info!("added {} items", items.len());
+            layout_rows(&mut items, found.at);
+            // pasted twice in the same place: beside each other, not hidden
+            while items.len() == 1 && self.doc.board.items().iter().any(|i| (i.centre() - items[0].centre()).length() < 1.0) {
+                let c = items[0].centre() + vec2(32.0, 32.0);
+                items[0].set_centre(c);
+            }
+        }
+        if !found.items.is_empty() {
+            items.extend(self.at_place(found.items, found.at));
+        }
+        if !items.is_empty() {
+            self.doc.board.arrive(items);
+            if first {
+                self.canvas.fitted = Some(crate::canvas::Fitted::Everything);
+                self.canvas.fitted_in = None;
+            }
+        }
+        for n in found.notices {
+            self.say(n);
+        }
+        match found.errors.as_slice() {
+            [] => {}
+            [one] => self.complain(one.clone()),
+            [one, rest @ ..] => self.complain(format!("{one} (and {} more)", rest.len())),
+        }
+    }
+
+    /// Copied items as new ones around `at`.
+    fn at_place(&mut self, items: Vec<Item>, at: Pos2) -> Vec<Item> {
+        let mut items = self.doc.board.with_new_ids(items);
+        if let Some(b) = union(items.iter().map(|i| i.bounds())) {
+            for i in &mut items {
+                i.set_centre(i.centre() + (at - b.center()));
+            }
+        }
+        items
+    }
+
+    /// As large on screen as any other, however far out the view is.
+    pub fn note(&mut self, text: String) -> Item {
+        let k = 1.0 / self.view.now.zoom.max(1e-4);
+        let (w, h) = self.note_size(&text);
+        Item {
+            id: self.doc.board.new_id(),
+            name: crate::notes::name_of(&text),
+            content: Content::Note(text),
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+            sx: k,
+            sy: k,
+            rot: 0.0,
+            crop: FULL_CROP,
+            group: 0,
+        }
+    }
+
+    pub fn receive(&mut self, area: Rect) {
+        while let Ok(e) = self.drops.try_recv() {
+            let k = self.ctx.pixels_per_point();
+            match e {
+                DropEvent::Over => self.drop_over = true,
+                DropEvent::Left => self.drop_over = false,
+                DropEvent::Dropped(incoming, at) => {
+                    self.drop_over = false;
+                    let at = self.view.to_board(area, Pos2::new(at[0] / k, at[1] / k));
+                    self.take_in(incoming, at);
+                }
+                // out of the window and in again: a move after all
+                DropEvent::Returned(at) => {
+                    let at = self.view.to_board(area, Pos2::new(at[0] / k, at[1] / k));
+                    let from = self.taken_at.or(self.doc.board.selection_bounds().map(|b| b.center()));
+                    if let Some(from) = from {
+                        self.doc.board.edit_selected(|i| i.set_centre(i.centre() + (at - from)));
+                    }
+                }
+            }
+        }
+        // where the window library takes the drop (not Windows)
+        let files: Vec<PathBuf> = self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !files.is_empty() {
+            let at = self.pointer_on_board(area);
+            self.take_in(Incoming { files, ..Default::default() }, at);
+        }
+        // one that has finished has already sent what it found
+        self.imports.retain(|p| !p.finished.load(Ordering::Acquire));
+        while let Ok(i) = self.arrived.1.try_recv() {
+            self.place(i);
+        }
+        if !self.imports.is_empty() {
+            self.ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
+    /// The pointer when it is over the window, else the middle of the view.
+    pub fn pointer_on_board(&self, area: Rect) -> Pos2 {
+        let p = self.ctx.pointer_latest_pos().filter(|p| area.contains(*p)).unwrap_or(area.center());
+        self.view.to_board(area, p)
+    }
+
+    // ---------- out ----------
+
+    fn picks(&self) -> Vec<Pick> {
+        let one = |i: &Arc<Item>| {
+            let media = self.doc.media(i);
+            let at = media.as_ref().map_or(0.0, |m| self.doc.players.position(&m.hash));
+            Pick { item: i.clone(), media, at }
+        };
+        self.doc.board.selected().map(one).collect()
+    }
+
+    pub fn copy(&mut self, form: Form, cut: bool) {
+        self.finish_copy();
+        let picks = self.picks();
+        let what = match picks.as_slice() {
+            [] => return,
+            [one] => one.item.name.clone(),
+            many => format!("{} items", many.len()),
+        };
+        let (send, result) = bounded(1);
+        let (store, ctx) = (self.doc.store.clone(), self.ctx.clone());
+        let ids = if cut { picks.iter().map(|p| p.item.id).collect() } else { HashSet::new() };
+        std::thread::spawn(move || {
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::copy(&store, &picks, form))).unwrap_or_else(|_| Err("it can't be read".into()));
+            let _ = send.send(made);
+            ctx.request_repaint();
+        });
+        match result.recv_timeout(AT_ONCE) {
+            Ok(r) => self.copied(r, &what, &ids),
+            Err(_) => self.copying = Some(Copying { result, what, cut: ids }),
+        }
+    }
+    pub fn watch_copy(&mut self) {
+        if let Some(c) = &self.copying
+            && let Ok(r) = c.result.try_recv()
+            && let Some(c) = self.copying.take()
+        {
+            self.copied(r, &c.what, &c.cut);
+        }
+    }
+    /// Wait for a copy that is still being made.
+    pub fn finish_copy(&mut self) {
+        if let Some(c) = self.copying.take()
+            && let Ok(r) = c.result.recv()
+        {
+            self.copied(r, &c.what, &c.cut);
+        }
+    }
+    fn copied(&mut self, result: Copied, what: &str, cut: &HashSet<ItemId>) {
+        let written = result.and_then(|(offer, bundle, missing)| platform::clipboard_write(&offer).map(|()| (bundle, missing)));
+        match written {
+            Ok((bundle, missing)) => {
+                self.own_copy = bundle.map(|bundle| OwnCopy { stamp: platform::clipboard_stamp(), bundle });
+                if let Some(first) = missing.first() {
+                    self.complain(format!("Copied without {first}"));
+                } else {
+                    self.say(format!("Copied {what}"));
+                }
+                // cut takes away only what really came along
+                if !cut.is_empty() && missing.is_empty() {
+                    self.settle_gesture(true);
+                    self.doc.board.edit(|items| items.retain(|i| !cut.contains(&i.id)));
+                    self.doc.board.selection.retain(|i| !cut.contains(i));
+                }
+            }
+            Err(e) => self.complain(format!("Not copied: {e}")),
+        }
+    }
+
+    pub fn paste(&mut self, area: Rect) {
+        self.finish_copy();
+        let at = self.pointer_on_board(area);
+        let mut incoming = None;
+        let bundle = match &self.own_copy {
+            Some(c) if c.stamp == platform::clipboard_stamp() => Some(c.bundle.clone()),
+            _ => {
+                let mut i = platform::clipboard_read();
+                // from another window of this app
+                let own = i.own.take().and_then(|b| serde_json::from_slice(&b).ok());
+                incoming = Some(i);
+                own
+            }
+        };
+        let Some(bundle) = bundle else {
+            self.take_in(incoming.unwrap_or_default(), at);
+            return;
+        };
+        if bundle.media.iter().all(|(m, _)| self.doc.store.media(&m.hash).is_some()) {
+            let items = self.at_place(bundle.items, at);
+            self.doc.board.add(items);
+            return;
+        }
+        let (send, ctx) = (self.arrived.0.clone(), self.ctx.clone());
+        self.imports.push(import::bring(&self.doc.store, bundle, at, move |i| {
+            let _ = send.send(i);
+            ctx.request_repaint();
+        }));
+    }
+
+    /// The pointer left the window with something in hand: other programs can take it.
+    pub fn drag_out(&mut self, from: Option<Pos2>) {
+        self.taken_at = from;
+        let picks = self.picks();
+        if picks.iter().all(|p| p.media.is_none()) {
+            return;
+        }
+        let (send, files) = bounded(1);
+        let (store, ctx) = (self.doc.store.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(export::files(&store, &picks));
+            ctx.request_repaint();
+        });
+        match files.recv_timeout(AT_ONCE) {
+            Ok(f) => self.hand_over(f),
+            Err(_) => self.outgoing = Some(Outgoing { files }),
+        }
+    }
+    pub fn watch_out(&mut self) {
+        let Some(o) = &self.outgoing else { return };
+        let Ok(files) = o.files.try_recv() else { return };
+        self.outgoing = None;
+        if self.ctx.input(|i| i.pointer.primary_down()) {
+            self.hand_over(files);
+        } else {
+            self.say("Ready. Drag it out again");
+        }
+    }
+    fn hand_over(&mut self, (files, errors): (Vec<PathBuf>, Vec<String>)) {
+        for e in errors {
+            self.complain(e);
+        }
+        self.release_pointer = true;
+        if files.is_empty() {
+            return;
+        }
+        if let Err(e) = self.desktop.drag_out(&files) {
+            self.complain(e);
+        }
+        self.ctx.request_repaint();
+    }
+}

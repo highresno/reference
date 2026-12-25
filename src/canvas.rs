@@ -1,16 +1,15 @@
-//! The canvas: what the mouse and the keys do on it, and how it is drawn.
+//! The canvas: what the mouse and the keys do on it.
 //!
-//! Mouse, as in Create: wheel zooms, middle drag or Space + drag pans, Ctrl + wheel pans sideways, Shift + wheel pans up and down,
+//! Mouse, as in Create: wheel zooms, middle drag pans, Ctrl + wheel pans sideways, Shift + wheel pans up and down,
 //! Ctrl + middle drag zooms. Dragging an item moves it and dragging on empty space selects, as on Create's node canvas.
 //! Right drag moves the window, right click opens the menu. Dragging an item out of the window hands it to the program there.
 
 use crate::app::App;
-use crate::board::{Content, Item, ItemId, Media, MediaKind, rotate};
-use crate::keymap::{Action, Chord};
+use crate::board::{Content, Item, ItemId, rotate};
+use crate::keymap::{Action, of_number_pad};
 use crate::platform;
-use crate::theme::{self, Tokens, icon};
 use crate::transform::{Axis, Held, Kind, Transform, set_crop};
-use egui::{Align2, Color32, CursorIcon, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, ViewportCommand, pos2, vec2};
+use egui::{CursorIcon, Key, PointerButton, Pos2, Rect, Sense, Vec2, ViewportCommand, pos2, vec2};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -19,12 +18,8 @@ const REACH: f32 = 8.0;
 /// Outside a corner, for turning.
 const TURN: f32 = 24.0;
 /// Too small on screen for handles.
-const TINY: f32 = 36.0;
+pub const TINY: f32 = 36.0;
 const DRAG_START: f32 = 4.0;
-const NOTE_TEXT: f32 = 22.0;
-const NOTE_PAD: f32 = 16.0;
-/// Air between the outermost item and the edge of the board.
-const BOARD_PAD: f32 = 32.0;
 const SCRUB: f32 = 22.0;
 const WINDOW_EDGE: f32 = 5.0;
 
@@ -66,6 +61,15 @@ pub enum Gesture {
     },
 }
 
+/// What the view keeps showing when the window changes size.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fitted {
+    Everything,
+    Part(Rect),
+    /// The window has the shape of this: no air around it.
+    Filling(Rect),
+}
+
 #[derive(Default)]
 pub struct Canvas {
     pub gesture: Gesture,
@@ -73,18 +77,21 @@ pub struct Canvas {
     pub label: Option<String>,
     pub hover: Option<ItemId>,
     pub before_focus: Option<(ItemId, crate::camera::Camera)>,
-    pub frame_when_shown: bool,
-    note: Option<(ItemId, String, bool)>,
-    space_used: bool,
-    space_down: bool,
+    pub fitted: Option<Fitted>,
+    /// The window it was fitted in, and whether the panel was open.
+    pub fitted_in: Option<(Rect, bool)>,
+    pub note: Option<(ItemId, String, bool)>,
+    /// Where the pointer was last seen.
+    pointer: Option<Pos2>,
     /// The board's edge as drawn, on its way to where it belongs.
-    edge: Option<Rect>,
+    pub edge: Option<Rect>,
     pub drawn: usize,
 }
 
 impl Canvas {
-    pub fn busy(&self) -> bool {
-        !matches!(self.gesture, Gesture::None | Gesture::Pan) || self.note.is_some()
+    /// Items follow the pointer right now, so the board is not in a state worth keeping.
+    pub fn moving(&self) -> bool {
+        matches!(self.gesture, Gesture::Transform(_) | Gesture::Crop { grab: Some(_), .. })
     }
     pub fn edit_note(&mut self, id: ItemId, text: String) {
         self.note = Some((id, text, true));
@@ -102,21 +109,28 @@ impl App {
     pub fn canvas_ui(&mut self, ui: &mut egui::Ui, area: Rect) {
         let r = ui.interact(area, ui.scope_id().with("canvas"), Sense::click_and_drag());
         let time = self.time();
-        if self.canvas.frame_when_shown && area.width() > 10.0 {
-            self.canvas.frame_when_shown = false;
-            if let Some(b) = self.doc.board.bounds() {
-                self.view.now = self.fit(area, b);
-            }
+        if std::mem::take(&mut self.view.by_hand) {
+            self.canvas.fitted = None;
         }
-        if self.doc.board.items().is_empty() && self.canvas.note.is_none() {
-            // an empty board has no size to keep: the next thing comes in at its own
-            self.view.now.zoom = 1.0;
+        let window = (area, self.prefs.panel);
+        if area.width() > 10.0
+            && self.canvas.fitted_in != Some(window)
+            && let Some(what) = self.canvas.fitted
+        {
+            if let Some(to) = self.camera_for(area, what) {
+                // the panel slides the picture over; the window's edge takes it along
+                match self.canvas.fitted_in {
+                    Some((before, _)) if before == area => self.view.go(to, time),
+                    _ => self.view.set(to),
+                }
+            }
+            self.canvas.fitted_in = Some(window);
         }
         if self.view.tick(time) {
             self.ctx.request_repaint();
         }
         let over = r.contains_pointer() && !self.chrome.modal();
-        self.keys(area, over);
+        self.keys(area);
         self.wheel(area, over);
         self.mouse(area, over);
         self.draw(ui, area, over);
@@ -125,56 +139,55 @@ impl App {
 
     // ---------- keys ----------
 
-    fn keys(&mut self, area: Rect, over: bool) {
-        if self.ctx.egui_wants_keyboard_input() || self.chrome.takes_keys() {
-            self.canvas.space_down = false;
+    fn keys(&mut self, area: Rect) {
+        if self.chrome.takes_keys() {
             return;
         }
+        // while a note is written only saving gets through: Esc and letters belong to the note
+        let writing = self.canvas.note.is_some() || self.ctx.egui_wants_keyboard_input();
         let mut events = self.ctx.input(|i| i.events.clone());
         events.append(&mut self.tabs);
         for e in events {
-            let egui::Event::Key { key, pressed, repeat, modifiers, physical_key } = e else { continue };
-            if key == Key::Space && !modifiers.any() {
-                // a tap plays, holding it with a drag pans
-                if pressed && !repeat {
-                    self.canvas.space_down = true;
-                    self.canvas.space_used = false;
-                } else if !pressed {
-                    let tap = self.canvas.space_down && !self.canvas.space_used;
-                    self.canvas.space_down = false;
-                    if tap && self.keymap.action(Chord::new(modifiers, key)) == Some(Action::Play) {
-                        self.run(Action::Play, area);
-                    }
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { continue };
+            if writing {
+                let command = modifiers.command || modifiers.ctrl;
+                let save = |a: &Action| matches!(a, Action::Save | Action::SaveAs | Action::New | Action::Open);
+                if command
+                    && !repeat
+                    && let Some(a) = self.keymap.pressed(modifiers, key, false).filter(save)
+                {
+                    self.run(a, area);
                 }
                 continue;
             }
-            if !pressed {
-                continue;
-            }
-            if self.gesture_key(key, area) {
+            if self.gesture_key(key, modifiers, area) {
                 continue;
             }
             if key == Key::Escape {
-                if !self.solo.is_empty() && self.doc.board.selection.is_empty() {
-                    self.solo.clear();
+                if self.clean {
+                    self.clean = false;
+                } else if self.doc.board.selection.is_empty() {
+                    self.end_solo();
                 }
                 self.doc.board.selection.clear();
                 continue;
             }
-            // the letter first; the place on the keyboard for layouts without it
-            let found = self.keymap.action(Chord::new(modifiers, key)).or_else(|| physical_key.and_then(|p| self.keymap.action(Chord::new(modifiers, p))));
-            if let Some(a) = found {
+            let pad = of_number_pad(key) && platform::number_pad();
+            if let Some(a) = self.keymap.pressed(modifiers, key, pad) {
                 let again = matches!(a, Action::FrameBack | Action::FrameOn | Action::Undo | Action::Redo) || format!("{a:?}").starts_with("Nudge");
                 if !repeat || again {
                     self.run(a, area);
                 }
             }
         }
-        let _ = over;
     }
 
     /// Keys while something is being moved, scaled, turned or cropped.
-    fn gesture_key(&mut self, key: Key, area: Rect) -> bool {
+    fn gesture_key(&mut self, key: Key, held: egui::Modifiers, area: Rect) -> bool {
+        // a command, not part of the move: `run` finishes the move first
+        if held.command || held.ctrl || held.alt {
+            return false;
+        }
         match &mut self.canvas.gesture {
             Gesture::Transform(t) => {
                 let digit = match key {
@@ -203,8 +216,7 @@ impl App {
                                 }
                             }
                         });
-                        let from = self.pointer_on_board(area);
-                        if let Some(t) = Transform::new(kind, true, start, from, None) {
+                        if let Some(t) = self.following(kind, start, area) {
                             self.canvas.gesture = Gesture::Transform(t);
                         }
                     }
@@ -298,7 +310,10 @@ impl App {
         let (left, right, middle) = (pressed(PointerButton::Primary), pressed(PointerButton::Secondary), pressed(PointerButton::Middle));
         let (left_up, right_up, middle_up) = (released(PointerButton::Primary), released(PointerButton::Secondary), released(PointerButton::Middle));
         let double = ups && self.ctx.input(|i| i.pointer.button_double_clicked(PointerButton::Primary));
-        let Some(p) = pos else {
+        // a gesture goes on, and ends, where the pointer was last seen when it is gone from the window
+        self.canvas.pointer = pos.or(self.canvas.pointer);
+        let known = if matches!(self.canvas.gesture, Gesture::None) { pos } else { self.canvas.pointer };
+        let Some(p) = known else {
             self.canvas.hover = None;
             return;
         };
@@ -306,9 +321,8 @@ impl App {
         self.canvas.hover = if over { self.hit(world) } else { None };
 
         // panning works in the middle of everything
-        if over && (middle || left && self.canvas.space_down) && !matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. }) {
-            self.canvas.space_used = true;
-            self.canvas.gesture = if middle && held.ctrl { Gesture::ZoomDrag { at: p, y: p.y - p.x, zoom: self.view.now.zoom } } else { Gesture::Pan };
+        if over && middle && !matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. }) {
+            self.canvas.gesture = if held.ctrl { Gesture::ZoomDrag { at: p, y: p.y - p.x, zoom: self.view.now.zoom } } else { Gesture::Pan };
             return;
         }
         if self.ctx.input(|i| i.pointer.middle_down()) && matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. }) {
@@ -333,9 +347,14 @@ impl App {
             Gesture::Transform(mut t) => {
                 // the pointer left with something in hand
                 if !t.modal && t.kind == Kind::Move && !area.expand(1.0).contains(p) && self.doc.board.selected().any(|i| i.media().is_some()) && cfg!(windows) {
+                    let from = t.taken_at();
+                    self.canvas.gesture = Gesture::Transform(t);
                     self.settle_gesture(false);
-                    self.drag_out();
+                    self.drag_out(Some(from));
                     return;
+                }
+                if t.waiting && pos.is_some() && area.contains(p) {
+                    t.place(world);
                 }
                 if right && over || right && t.modal {
                     self.settle_gesture(false);
@@ -394,8 +413,9 @@ impl App {
                 } else if (p - at).length() > DRAG_START {
                     let from = self.view.to_board(area, at);
                     if let Some(id) = item {
+                        // Ctrl held for snapping does not pick up what was selected before
                         if !self.doc.board.is_selected(id) {
-                            self.doc.board.select(Some(id), add);
+                            self.doc.board.select(Some(id), false);
                         }
                         self.doc.board.begin();
                         let items = self.doc.board.selected().cloned().collect();
@@ -443,9 +463,6 @@ impl App {
                     }
                     return;
                 }
-                if self.canvas.space_down {
-                    self.ctx.set_cursor_icon(CursorIcon::Grab);
-                }
                 if right {
                     let window = self.ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
                     self.canvas.gesture = Gesture::Right { at: p, screen: platform::pointer(), window, moved: false };
@@ -486,7 +503,7 @@ impl App {
                     }
                     return;
                 }
-                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, add: held.ctrl || held.shift };
+                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, add: held.ctrl };
             }
         }
     }
@@ -555,7 +572,7 @@ impl App {
     // ---------- handles ----------
 
     /// Corners of the selection on the board: turned with a single item, straight around several.
-    fn selection_corners(&self) -> Option<[Pos2; 4]> {
+    pub fn selection_corners(&self) -> Option<[Pos2; 4]> {
         let mut s = self.doc.board.selected();
         match (s.next(), s.next()) {
             (Some(one), None) => Some(one.corners()),
@@ -662,11 +679,11 @@ impl App {
 
     // ---------- video ----------
 
-    /// The time bar of the one selected video, at its bottom edge.
-    fn scrub_bar(&self, area: Rect) -> Option<(String, Rect)> {
+    /// The time bar of the one selected video or animation, at its bottom edge.
+    pub fn scrub_bar(&self, area: Rect) -> Option<(String, Rect)> {
         let mut s = self.doc.board.selected();
         let (Some(item), None) = (s.next(), s.next()) else { return None };
-        let m = self.doc.media(item).filter(|m| m.kind == MediaKind::Video && m.duration > 0.0)?;
+        let m = self.doc.media(item).filter(|m| m.duration > 0.0)?;
         let r = self.view.rect_to_screen(area, item.bounds()).intersect(area);
         if item.rot != 0.0 || r.width() < 120.0 || r.height() < 80.0 {
             return None;
@@ -678,261 +695,6 @@ impl App {
             let t = ((p.x - r.min.x) / r.width()).clamp(0.0, 1.0);
             self.doc.players.seek(hash, f64::from(t) * (m.duration - 0.05).max(0.0));
         }
-    }
-
-    // ---------- drawing ----------
-
-    fn draw(&mut self, ui: &egui::Ui, area: Rect, over: bool) {
-        let t = self.tokens();
-        let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0.0, t.bg);
-        self.draw_board(&painter, area, t);
-
-        let seen = Rect::from_min_max(self.view.to_board(area, area.min), self.view.to_board(area, area.max));
-        let middle = seen.center();
-        let k = self.view.now.zoom * self.ctx.pixels_per_point();
-        let items = self.doc.board.snapshot();
-        let mut drawn = 0;
-        let cropping = if let Gesture::Crop { id, .. } = self.canvas.gesture { Some(id) } else { None };
-        for item in items.iter() {
-            if !self.shown(item.id) || !item.bounds().intersects(seen) {
-                continue;
-            }
-            drawn += 1;
-            match &item.content {
-                Content::Note(text) => {
-                    if self.canvas.note.as_ref().is_none_or(|n| n.0 != item.id) {
-                        self.draw_note(&painter, area, item, text, t);
-                    }
-                }
-                Content::Media(hash) => {
-                    let Some(m) = self.doc.store.media(hash) else { continue };
-                    if cropping == Some(item.id) {
-                        let mut full = (**item).clone();
-                        set_crop(&mut full, crate::board::FULL_CROP);
-                        self.draw_media(&painter, area, &full, &m, k, middle, t);
-                        let quad = full.corners().map(|c| self.view.to_screen(area, c));
-                        painter.add(Shape::convex_polygon(quad.to_vec(), t.dim, Stroke::NONE));
-                    }
-                    self.draw_media(&painter, area, item, &m, k, middle, t);
-                }
-            }
-        }
-        self.canvas.drawn = drawn;
-        self.draw_overlay(&painter, area, over, cropping, t);
-    }
-
-    /// The board is exactly as large as what lies on it, and shrinks when something is removed.
-    fn draw_board(&mut self, painter: &egui::Painter, area: Rect, t: &Tokens) {
-        let Some(b) = self.doc.board.bounds().map(|b| b.expand(BOARD_PAD)) else {
-            self.canvas.edge = None;
-            return;
-        };
-        let now = self.canvas.edge.unwrap_or(b);
-        let e = 1.0 - (-self.ctx.input(|i| i.stable_dt).min(0.05) / 0.045).exp();
-        let mix = |a: Pos2, b: Pos2| a + (b - a) * e;
-        let mut next = Rect::from_min_max(mix(now.min, b.min), mix(now.max, b.max));
-        let off = (next.min - b.min).length() + (next.max - b.max).length();
-        if off * self.view.now.zoom < 0.5 {
-            next = b;
-        } else {
-            self.ctx.request_repaint();
-        }
-        self.canvas.edge = Some(next);
-        painter.rect(self.view.rect_to_screen(area, next), theme::RADIUS_POPOVER, t.board, Stroke::new(1.0, t.border), StrokeKind::Inside);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_media(&mut self, painter: &egui::Painter, area: Rect, item: &Item, m: &Arc<Media>, k: f32, middle: Pos2, t: &Tokens) {
-        let quad = item.corners().map(|c| self.view.to_screen(area, c));
-        // how many pixels the whole picture would take
-        let pixels = (item.w * item.sx.abs()).max(item.h * item.sy.abs()) * k;
-        let rank = item.half().length() - (item.centre() - middle).length();
-        let still = if m.kind == MediaKind::File { None } else { self.doc.pictures.get(m, pixels, rank) };
-        let moving = if matches!(m.kind, MediaKind::Video | MediaKind::Animation) { self.doc.players.get(m, pixels) } else { None };
-        let Some(id) = moving.or(still) else {
-            painter.add(Shape::convex_polygon(quad.to_vec(), t.raised, Stroke::NONE));
-            let r = self.view.rect_to_screen(area, item.bounds());
-            if r.width() > 60.0 && (m.kind == MediaKind::File || self.doc.pictures.failed.contains_key(&m.hash)) {
-                let p = painter.with_clip_rect(r.intersect(area));
-                p.text(r.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, icon::FILE, theme::icon_font(28.0), t.muted);
-                p.text(r.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, &m.name, theme::sans(theme::TEXT_SM), t.muted);
-            }
-            return;
-        };
-        let c = item.crop;
-        let (u0, u1) = if item.sx < 0.0 { (c[2], c[0]) } else { (c[0], c[2]) };
-        let (v0, v1) = if item.sy < 0.0 { (c[3], c[1]) } else { (c[1], c[3]) };
-        let mut mesh = Mesh::with_texture(id);
-        for (p, uv) in quad.into_iter().zip([pos2(u0, v0), pos2(u1, v0), pos2(u1, v1), pos2(u0, v1)]) {
-            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: Color32::WHITE });
-        }
-        mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-        painter.add(Shape::mesh(mesh));
-    }
-
-    fn draw_note(&self, painter: &egui::Painter, area: Rect, item: &Item, text: &str, t: &Tokens) {
-        let quad = item.corners().map(|c| self.view.to_screen(area, c));
-        painter.add(Shape::convex_polygon(quad.to_vec(), t.note, Stroke::new(1.0, t.border)));
-        let scale = self.view.now.zoom * item.sx.abs();
-        // letters are drawn in steps of size, so zooming does not fill the letter memory
-        let size = NOTE_TEXT * scale;
-        if size < 3.0 {
-            return;
-        }
-        let step = if size < 24.0 { size.ceil() } else { (size / 8.0).ceil() * 8.0 }.min(160.0);
-        let k = step / NOTE_TEXT;
-        let galley = painter.layout(text.to_string(), theme::sans(step), t.text, (item.w - 2.0 * NOTE_PAD) * k);
-        let at = quad[0] + rotate(Vec2::splat(NOTE_PAD) * scale, item.rot);
-        let mut shape = Shape::Text(egui::epaint::TextShape::new(Pos2::ZERO, galley, t.text).with_angle(item.rot.to_radians()));
-        shape.transform(egui::emath::TSTransform::new(at.to_vec2(), size / step));
-        painter.add(shape);
-    }
-
-    fn draw_overlay(&mut self, painter: &egui::Painter, area: Rect, over: bool, cropping: Option<ItemId>, t: &Tokens) {
-        let screen = |c: [Pos2; 4]| c.map(|c| self.view.to_screen(area, c));
-        let outline = |c: [Pos2; 4], width: f32, colour: Color32| {
-            painter.add(Shape::closed_line(c.to_vec(), Stroke::new(width + 2.0, t.halo)));
-            painter.add(Shape::closed_line(c.to_vec(), Stroke::new(width, colour)));
-        };
-        if let Some(i) = cropping.and_then(|id| self.doc.board.get(id)) {
-            let c = screen(i.corners());
-            outline(c, 1.5, t.accent);
-            for n in 0..4 {
-                for p in [c[n], c[n] + (c[(n + 1) % 4] - c[n]) / 2.0] {
-                    painter.rect(Rect::from_center_size(p, Vec2::splat(8.0)), 1.0, t.accent, Stroke::new(1.0, t.on_accent), StrokeKind::Outside);
-                }
-            }
-            return;
-        }
-        let still = matches!(self.canvas.gesture, Gesture::None | Gesture::Press { .. });
-        if still
-            && over
-            && let Some(i) = self.canvas.hover.filter(|h| !self.doc.board.is_selected(*h)).and_then(|h| self.doc.board.get(h))
-        {
-            outline(screen(i.corners()), 1.0, t.accent.gamma_multiply(0.7));
-        }
-        let many = self.doc.board.selection.len() > 1;
-        for i in self.doc.board.selected().filter(|i| self.shown(i.id)) {
-            outline(screen(i.corners()), if many { 1.0 } else { 1.5 }, t.accent);
-        }
-        if still || matches!(self.canvas.gesture, Gesture::Scrub { .. }) {
-            if let Some(c) = self.selection_corners().map(screen)
-                && (c[0] - c[1]).length().min((c[1] - c[2]).length()) >= TINY
-            {
-                if many {
-                    painter.add(Shape::closed_line(c.to_vec(), Stroke::new(1.0, t.accent)));
-                }
-                for p in c {
-                    painter.rect(Rect::from_center_size(p, Vec2::splat(8.0)), 1.0, t.accent, Stroke::new(1.0, t.on_accent), StrokeKind::Outside);
-                }
-            }
-            if let Some((hash, r)) = self.scrub_bar(area)
-                && let Some(m) = self.doc.store.media(&hash)
-            {
-                self.draw_scrub(painter, &hash, r, m.duration, t);
-            }
-        }
-        match &self.canvas.gesture {
-            Gesture::Box { from, .. } => {
-                if let Some(p) = self.ctx.pointer_latest_pos() {
-                    let r = Rect::from_two_pos(self.view.to_screen(area, *from), p);
-                    painter.rect(r, 0.0, t.accent.gamma_multiply(0.14), Stroke::new(1.0, t.accent), StrokeKind::Inside);
-                }
-            }
-            Gesture::Transform(tr) => {
-                for (axis, at) in &self.canvas.guides {
-                    let p = self.view.to_screen(area, pos2(*at, *at));
-                    let line = if *axis == Axis::X { [pos2(p.x, area.min.y), pos2(p.x, area.max.y)] } else { [pos2(area.min.x, p.y), pos2(area.max.x, p.y)] };
-                    painter.line_segment(line, Stroke::new(1.0, t.accent));
-                }
-                if let Some(a) = tr.axis {
-                    let p = self.view.to_screen(area, tr.pivot);
-                    let line = if a == Axis::X { [pos2(area.min.x, p.y), pos2(area.max.x, p.y)] } else { [pos2(p.x, area.min.y), pos2(p.x, area.max.y)] };
-                    painter.line_segment(line, Stroke::new(1.0, t.accent.gamma_multiply(0.5)));
-                }
-                if let (Some(label), Some(p)) = (&self.canvas.label, self.ctx.pointer_latest_pos()) {
-                    let g = painter.layout_no_wrap(label.clone(), theme::mono(theme::TEXT_SM), t.text);
-                    let r = Rect::from_min_size(p + vec2(18.0, 18.0), g.size() + vec2(16.0, 10.0));
-                    let r = r.translate(vec2((area.max.x - r.max.x).min(0.0), (area.max.y - r.max.y).min(0.0)));
-                    painter.rect(r, theme::RADIUS_POPOVER, t.menu, Stroke::new(1.0, t.border), StrokeKind::Inside);
-                    painter.galley(r.min + vec2(8.0, 5.0), g, t.text);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn draw_scrub(&self, painter: &egui::Painter, hash: &str, r: Rect, duration: f64, t: &Tokens) {
-        painter.rect_filled(r.expand2(vec2(6.0, 2.0)), theme::RADIUS_POPOVER, Color32::from_black_alpha(150));
-        let at = (self.doc.players.position(hash) / duration).clamp(0.0, 1.0) as f32;
-        let y = r.center().y;
-        let line = |a: f32, b: f32, c: Color32| painter.line_segment([pos2(a, y), pos2(b, y)], Stroke::new(3.0, c));
-        line(r.min.x, r.max.x, Color32::from_white_alpha(70));
-        let x = r.min.x + r.width() * at;
-        // on a dark plate in both themes
-        let accent = theme::DARK.accent;
-        line(r.min.x, x, accent);
-        painter.circle_filled(pos2(x, y), 5.0, accent);
-        let _ = t;
-    }
-
-    // ---------- notes ----------
-
-    fn note_editor(&mut self, area: Rect) {
-        let Some((id, mut text, first)) = self.canvas.note.take() else { return };
-        let Some(item) = self.doc.board.get(id).cloned() else { return };
-        let t = self.tokens();
-        let scale = (self.view.now.zoom * item.sx.abs()).max(0.4);
-        let at = self.view.to_screen(area, item.corners()[0]);
-        let mut done = false;
-        let shown = egui::Area::new(egui::Id::unique("note")).order(egui::Order::Middle).fixed_pos(at).constrain(false).show(&self.ctx, |ui| {
-            egui::Frame::new().fill(t.note).stroke(Stroke::new(1.5, t.accent)).inner_margin(NOTE_PAD * scale).show(ui, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::multiline(&mut text)
-                        .font(theme::sans(NOTE_TEXT * scale))
-                        .frame(egui::Frame::NONE)
-                        .desired_rows(1)
-                        .desired_width((item.w - 2.0 * NOTE_PAD) * scale)
-                        .hint_text("Write a note"),
-                );
-                if first {
-                    r.request_focus();
-                }
-                done = r.lost_focus() && !first;
-            })
-        });
-        let h = shown.response.rect.height() / scale;
-        if (h - item.h).abs() > 1.0 && h.is_finite() {
-            self.doc.board.edit_items(&[id].into(), |i| {
-                let top = i.centre() - rotate(vec2(0.0, i.half().y), i.rot);
-                i.h = h;
-                i.set_centre(top + rotate(vec2(0.0, i.half().y), i.rot));
-            });
-        }
-        self.canvas.note = Some((id, text, false));
-        if done || self.ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.finish_note();
-        }
-    }
-    fn finish_note(&mut self) {
-        let Some((id, text, _)) = self.canvas.note.take() else { return };
-        if text.trim().is_empty() {
-            self.doc.board.edit(|items| items.retain(|i| i.id != id));
-            self.doc.board.selection.remove(&id);
-        } else {
-            let name: String = text.lines().next().unwrap_or("Note").chars().take(40).collect();
-            self.doc.board.edit_items(&[id].into(), |i| {
-                i.content = Content::Note(text.clone());
-                i.name = name.clone();
-            });
-        }
-        self.doc.board.commit();
-        self.ctx.memory_mut(|m| {
-            if let Some(f) = m.focused() {
-                m.surrender_focus(f);
-            }
-        });
     }
 }
 

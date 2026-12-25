@@ -26,6 +26,8 @@ pub struct Incoming {
     pub html: Option<String>,
     pub url: Option<String>,
     pub text: Option<String>,
+    /// Items from another window of this app.
+    pub own: Option<Vec<u8>>,
 }
 
 impl Incoming {
@@ -39,6 +41,7 @@ impl Incoming {
             && self.html.is_none()
             && self.url.is_none()
             && self.text.is_none()
+            && self.own.is_none()
     }
 }
 
@@ -48,6 +51,8 @@ pub enum DropEvent {
     Left,
     /// Position in physical pixels inside the window.
     Dropped(Incoming, [f32; 2]),
+    /// What was dragged out of this window came back into it.
+    Returned([f32; 2]),
 }
 
 /// What we hand to other programs. The receiver takes the best form it knows.
@@ -58,6 +63,8 @@ pub struct Offer {
     pub pdf: Option<Vec<u8>>,
     pub image: Option<OfferImage>,
     pub text: Option<String>,
+    /// For another window of this app.
+    pub own: Option<Vec<u8>>,
 }
 
 #[derive(Clone)]

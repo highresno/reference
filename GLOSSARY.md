@@ -10,6 +10,10 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
 | Note | `Content::Note` | src/board.rs | Text on the board |
 | Media panel | `Action::Panel` | src/chrome.rs | N |
-| Solo | `App::solo` | src/app.rs | As in Create |
+| Solo | `Solo` | src/app.rs | As in Create. New items join it; ending it goes back to the view before |
+| Clean view | `Action::CleanView` | src/app.rs | Only the pictures. Esc ends it |
+| Fit window to selection | `Action::FitWindow` | src/app.rs | |
+| Refs | `Store::give_folder` | src/store.rs | Folder beside the board for files other programs may link to |
+| Previous / next frame or item | `Action::FrameBack`, `FrameOn` | src/keymap.rs | Was "One frame back / forward" |
 | Click-through | `Action::ClickThrough` | src/app.rs | |
 | All commands and keys | `COMMANDS` | src/keymap.rs | The one place for their names |

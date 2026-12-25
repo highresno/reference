@@ -28,6 +28,8 @@ pub struct Transform {
     pub pivot: Pos2,
     centre: Pos2,
     from: Pos2,
+    /// Started while the pointer was elsewhere: it counts from where the pointer comes in.
+    pub waiting: bool,
     pub axis: Option<Axis>,
     pub typed: String,
     turned: f32,
@@ -64,6 +66,7 @@ impl Transform {
             bounds,
             start: items.into_iter().map(|i| (i.id, i)).collect(),
             from,
+            waiting: false,
             axis: None,
             typed: String::new(),
             turned: 0.0,
@@ -71,6 +74,15 @@ impl Transform {
         })
     }
 
+    /// The pointer is here now, and nothing has moved because of it.
+    pub fn place(&mut self, at: Pos2) {
+        self.from = at;
+        self.waiting = false;
+    }
+    /// Where on the board it was taken hold of.
+    pub fn taken_at(&self) -> Pos2 {
+        self.from
+    }
     pub fn number(&self) -> Option<f32> {
         self.typed.parse().ok()
     }
@@ -78,6 +90,7 @@ impl Transform {
     /// Where everything is with the pointer at `p`. `others` are the bounds it can snap to with Ctrl.
     pub fn at(&mut self, p: Pos2, held: Held, others: &[Rect], reach: f32) -> Outcome {
         let number = self.number();
+        let p = if self.waiting { self.from } else { p };
         let mut out = Outcome::default();
         match self.kind {
             Kind::Move => {
@@ -113,10 +126,11 @@ impl Transform {
                 if held.ctrl {
                     k = (k * 20.0).round() / 20.0;
                 }
-                if let Some(n) = number {
-                    k = n / 100.0;
+                let mut k = if k.is_finite() { k.clamp(0.001, 1000.0) } else { 1.0 };
+                if let Some(n) = number.filter(|n| n.is_finite()) {
+                    // below zero mirrors, as in Create
+                    k = (n / 100.0).abs().clamp(0.001, 1000.0).copysign(n);
                 }
-                let k = if k.is_finite() { k.clamp(0.001, 1000.0) } else { 1.0 };
                 for i in self.start.values() {
                     let mut n = (**i).clone();
                     let mut offset = i.centre() - pivot;
@@ -246,6 +260,17 @@ mod tests {
         assert_eq!(i.rot, 45.0);
         let i = &go(Kind::Scale, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(9.0, 1.0), None, "50", Held::default())[&1];
         assert_eq!(i.sx, 0.5);
+        let i = &go(Kind::Scale, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(9.0, 1.0), None, "-100", Held::default())[&1];
+        assert_eq!((i.sx, i.sy), (-1.0, -1.0));
+    }
+
+    #[test]
+    fn nothing_jumps_when_the_pointer_comes_in_from_outside() {
+        let mut t = Transform::new(Kind::Move, true, vec![Arc::new(test_item(1, 0.0, 0.0))], pos2(400.0, 300.0), None).unwrap();
+        t.waiting = true;
+        assert_eq!(t.at(pos2(9.0, 9.0), Held::default(), &[], 1.0).items[&1].x, 0.0);
+        t.place(pos2(9.0, 9.0));
+        assert_eq!(t.at(pos2(12.0, 9.0), Held::default(), &[], 1.0).items[&1].x, 3.0);
     }
 
     #[test]

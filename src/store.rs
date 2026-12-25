@@ -13,13 +13,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 pub const EXTENSION: &str = "refboard";
 /// Videos above this stay outside the board file and are linked.
 pub const EMBED_LIMIT: u64 = 100 * 1024 * 1024;
 const BACKUPS: usize = 5;
-const BACKUP_EVERY: Duration = Duration::from_secs(20 * 60);
+const BACKUP_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 pub type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -35,15 +35,36 @@ pub struct BoardState {
 }
 
 pub enum StoreEvent {
-    Saved { path: PathBuf, took: Duration, revision: u64 },
-    SaveFailed(String),
+    /// `path` differs from `asked` when the file there had been changed by someone else.
+    Saved {
+        path: PathBuf,
+        asked: PathBuf,
+        revision: u64,
+    },
+    SaveFailed {
+        error: String,
+    },
+    /// Something else went wrong with the working copy.
+    Failed(String),
 }
 
 enum Job {
     Put(Media),
-    State { json: String },
-    Save { path: PathBuf, json: String, used: HashSet<String>, revision: u64 },
-    Close { keep: bool, done: Sender<()> },
+    /// Only what is known about it changed.
+    Meta(Media),
+    State {
+        json: String,
+    },
+    Save {
+        path: PathBuf,
+        json: String,
+        used: HashSet<String>,
+        revision: u64,
+    },
+    Close {
+        keep: bool,
+        done: Sender<()>,
+    },
 }
 
 struct Shared {
@@ -53,6 +74,8 @@ struct Shared {
     media: RwLock<HashMap<String, Arc<Media>>>,
     /// Bytes that are not in the file yet.
     pending: Mutex<HashMap<String, Arc<Vec<u8>>>>,
+    /// The folder the board lies in.
+    home: RwLock<Option<PathBuf>>,
 }
 
 #[derive(Clone)]
@@ -112,6 +135,17 @@ fn set(db: &Connection, key: &str, value: &str) -> Result<()> {
     db.execute("INSERT INTO board VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2", params![key, value]).map(|_| ()).map_err(err)
 }
 
+/// Media that lie outside the board, or came from a file: where that file is now. The job folder may have
+/// moved or have another drive letter, so the same path is also tried around the board.
+fn find_file(path: &str, home: Option<&Path>, fits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let path = Path::new(path);
+    if fits(path) {
+        return Some(path.into());
+    }
+    let parts: Vec<_> = path.components().filter(|c| matches!(c, std::path::Component::Normal(_))).collect();
+    home?.ancestors().take(4).find_map(|dir| (0..parts.len()).rev().take(6).map(|n| dir.join(parts[n..].iter().collect::<PathBuf>())).find(|p| fits(p)))
+}
+
 fn load(db: &Connection) -> Result<(BoardState, HashMap<String, Arc<Media>>)> {
     let state = match get(db, "state") {
         Some(json) => serde_json::from_str(&json).map_err(err)?,
@@ -155,7 +189,7 @@ impl Store {
     fn start(work: PathBuf, copy_from: Option<PathBuf>, project: Option<PathBuf>, media: HashMap<String, Arc<Media>>, wake: impl Fn() + Send + 'static) -> Self {
         let (jobs, inbox) = unbounded();
         let (out, events) = unbounded();
-        let shared = Arc::new(Shared { work, source: RwLock::new(copy_from), media: RwLock::new(media), pending: Mutex::default() });
+        let shared = Arc::new(Shared { work, source: RwLock::new(copy_from), media: RwLock::new(media), pending: Mutex::default(), home: RwLock::default() });
         let me = shared.clone();
         // the lock is taken here, so no other window can mistake this board for one left behind
         let lock = fs::File::create(lock_path(&me.work)).ok();
@@ -166,12 +200,18 @@ impl Store {
             .name("store".into())
             .spawn(move || {
                 let _lock = lock;
-                Writer { shared: me, out, wake: Box::new(wake), last_backup: None, known: None }.run(&inbox, project);
+                Writer { shared: me, out, wake: Box::new(wake), known: None }.run(&inbox, project);
             })
             .expect("a thread can be started");
         Self { shared, jobs, events }
     }
 
+    pub fn set_home(&self, board: Option<&Path>) {
+        *self.shared.home.write().unwrap() = board.and_then(Path::parent).map(Path::to_path_buf);
+    }
+    fn home(&self) -> Option<PathBuf> {
+        self.shared.home.read().unwrap().clone()
+    }
     pub fn media(&self, hash: &str) -> Option<Arc<Media>> {
         self.shared.media.read().unwrap().get(hash).cloned()
     }
@@ -194,8 +234,8 @@ impl Store {
         if let Some(b) = self.shared.pending.lock().unwrap().get(hash) {
             return Ok(b.clone());
         }
-        if let Some(path) = self.media(hash).and_then(|m| m.linked.clone()) {
-            return fs::read(path).map(Arc::new).map_err(err);
+        if let Some(m) = self.media(hash).filter(|m| m.linked.is_some()) {
+            return fs::read(self.linked(&m)?).map(Arc::new).map_err(err);
         }
         let read = |db: Connection| db.query_row("SELECT data FROM media WHERE hash=?1", [hash], |r| r.get::<_, Option<Vec<u8>>>(0)).map_err(err);
         let source = self.shared.source.read().unwrap(); // held, so the copy is not swapped in under us
@@ -206,19 +246,61 @@ impl Store {
         data.map(Arc::new).ok_or_else(|| "The media is missing from the board file".into())
     }
 
-    /// The original as a real file, for dragging out, copying as a file and playing.
+    /// A file that lies outside the board because it is large.
+    fn linked(&self, media: &Media) -> Result<PathBuf> {
+        let path = media.linked.as_deref().unwrap_or_default();
+        find_file(path, self.home().as_deref(), |p| fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == media.bytes)).ok_or_else(|| format!("{path} was moved"))
+    }
+    pub fn missing(&self, media: &Media) -> bool {
+        media.linked.is_some() && self.linked(media).is_err()
+    }
+    /// The user showed where a moved file is now.
+    pub fn relink(&self, hash: &str, path: &Path) -> Result<()> {
+        let mut m = (*self.media(hash).ok_or("Unknown media")?).clone();
+        if fs::metadata(path).map_err(err)?.len() != m.bytes {
+            return Err(format!("{} is not the same file", path.file_name().unwrap_or_default().to_string_lossy()));
+        }
+        m.linked = Some(path.to_string_lossy().into_owned());
+        self.shared.media.write().unwrap().insert(hash.into(), Arc::new(m.clone()));
+        self.jobs.send(Job::Meta(m)).map_err(err)
+    }
+    /// The file it was added from, if that is still there and still the same.
+    fn source(&self, media: &Media) -> Option<PathBuf> {
+        let path = media.source.as_deref()?;
+        find_file(path, self.home().as_deref(), |p| {
+            fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == media.bytes) && fs::read(p).is_ok_and(|b| crate::media::hash(&b, &media.ext) == media.hash)
+        })
+    }
+
+    /// The original as a file for programs that remember where it was (After Effects, Illustrator links):
+    /// where it came from, or else in the project beside the board.
+    pub fn give(&self, hash: &str) -> Result<PathBuf> {
+        let media = self.media(hash).ok_or("Unknown media")?;
+        if media.linked.is_some() {
+            return self.linked(&media);
+        }
+        if let Some(p) = self.source(&media) {
+            return Ok(p);
+        }
+        write_once(&self.give_folder(), &full_name(&media), &*self.bytes(hash)?)
+    }
+    /// Files that other programs may link to go here, and are never cleaned away.
+    pub fn give_folder(&self) -> PathBuf {
+        match self.home() {
+            Some(d) if d.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("ref")) => d,
+            Some(d) => d.join("Refs"),
+            None => paths::sub("given"),
+        }
+    }
+
+    /// The original as a real file, for playing and reading. It may be cleaned away later.
     pub fn file(&self, hash: &str) -> Result<PathBuf> {
         let media = self.media(hash).ok_or("Unknown media")?;
-        if let Some(p) = &media.linked {
-            let p = PathBuf::from(p);
-            return if p.exists() { Ok(p) } else { Err(format!("{} was moved", p.display())) };
-        }
-        let mut name = paths::safe_name(&media.name);
-        if !media.ext.is_empty() && !name.to_lowercase().ends_with(&format!(".{}", media.ext)) {
-            name = format!("{name}.{}", media.ext);
+        if media.linked.is_some() {
+            return self.linked(&media);
         }
         let dir = paths::sub("files").join(&hash[..16.min(hash.len())]);
-        let path = dir.join(name);
+        let path = dir.join(full_name(&media));
         if fs::metadata(&path).is_ok_and(|m| m.len() == media.bytes) {
             return Ok(path);
         }
@@ -250,15 +332,41 @@ impl Store {
     }
 }
 
+fn full_name(media: &Media) -> String {
+    let name = paths::safe_name(&media.name);
+    if media.ext.is_empty() || name.to_lowercase().ends_with(&format!(".{}", media.ext)) { name } else { format!("{name}.{}", media.ext) }
+}
+
+/// Write a file that others may already use: one with the same name is left alone, and taken if it is the same.
+pub fn write_once(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+    fs::create_dir_all(dir).map_err(err)?;
+    let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(a, b)| (a, format!(".{b}")));
+    for n in 1.. {
+        let path = dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}){ext}") });
+        match fs::metadata(&path) {
+            Ok(m) if m.len() == bytes.len() as u64 && fs::read(&path).is_ok_and(|b| b == bytes) => return Ok(path),
+            Ok(_) => {}
+            Err(_) => {
+                let part = dir.join(format!(".{}-{:?}.part", std::process::id(), std::thread::current().id()));
+                fs::write(&part, bytes).and_then(|()| fs::rename(&part, &path)).inspect_err(|_| _ = fs::remove_file(&part)).map_err(err)?;
+                return Ok(path);
+            }
+        }
+    }
+    unreachable!("a free name is found")
+}
+
 struct Writer {
     shared: Arc<Shared>,
     out: Sender<StoreEvent>,
     wake: Box<dyn Fn() + Send>,
-    last_backup: Option<Instant>,
     /// The project file as we last wrote or read it.
     known: Option<(PathBuf, SystemTime, u64)>,
 }
 
+fn mark_of((_, time, size): &(PathBuf, SystemTime, u64)) -> String {
+    format!("{}-{size}", time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos()))
+}
 fn stamp(path: &Path) -> Option<(PathBuf, SystemTime, u64)> {
     let m = fs::metadata(path).ok()?;
     Some((path.into(), m.modified().ok()?, m.len()))
@@ -269,21 +377,28 @@ impl Writer {
         let db = match self.prepare(project.as_deref()) {
             Ok(db) => db,
             Err(e) => {
-                self.tell(StoreEvent::SaveFailed(format!("The board could not be copied to this computer: {e}")));
+                self.tell(StoreEvent::Failed(format!("The board could not be copied to this computer: {e}")));
                 return;
             }
         };
         while let Ok(job) = inbox.recv() {
             let result = match job {
                 Job::Put(media) => self.put(&db, &media),
+                Job::Meta(media) => serde_json::to_string(&media)
+                    .map_err(err)
+                    .and_then(|meta| db.execute("UPDATE media SET meta=?2 WHERE hash=?1", params![media.hash, meta]).map(|_| ()).map_err(err)),
                 Job::State { json } => set(&db, "state", &json).and_then(|()| set(&db, "dirty", "1")),
                 Job::Save { path, json, used, revision } => {
-                    let start = Instant::now();
-                    set(&db, "state", &json).and_then(|()| self.save(&db, &path, &used)).map(|path| {
-                        let _ = set(&db, "dirty", "0");
-                        let _ = set(&db, "project", &path.to_string_lossy());
-                        self.tell(StoreEvent::Saved { path, took: start.elapsed(), revision });
-                    })
+                    let asked = path.clone();
+                    match set(&db, "state", &json).and_then(|()| set(&db, "dirty", "1")).and_then(|()| self.save(&db, &path, &used)) {
+                        Ok(path) => {
+                            let _ = set(&db, "dirty", "0");
+                            self.note_known(&db, &path);
+                            self.tell(StoreEvent::Saved { path, asked, revision });
+                        }
+                        Err(error) => self.tell(StoreEvent::SaveFailed { error }),
+                    }
+                    Ok(())
                 }
                 Job::Close { keep, done } => {
                     drop(db);
@@ -296,7 +411,7 @@ impl Writer {
                 }
             };
             if let Err(e) = result {
-                self.tell(StoreEvent::SaveFailed(e));
+                self.tell(StoreEvent::Failed(e));
             }
         }
     }
@@ -314,13 +429,25 @@ impl Writer {
         }
         let db = open_db(&self.shared.work)?;
         if let Some(p) = project {
-            set(&db, "project", &p.to_string_lossy())?;
-            if self.known.is_none() {
-                self.known = stamp(p);
+            if self.known.is_some() {
+                self.note_known(&db, p);
+            } else {
+                // picked up again: the project file may have been changed since, by someone else or by us
+                let mark = get(&db, "mark").unwrap_or_default();
+                let known = stamp(p).filter(|s| mark_of(s) == mark);
+                self.known = Some(known.unwrap_or((p.into(), SystemTime::UNIX_EPOCH, 0)));
             }
         }
         *self.shared.source.write().unwrap() = None;
         Ok(db)
+    }
+
+    /// Which project file this is a copy of, for when the app goes down.
+    fn note_known(&self, db: &Connection, path: &Path) {
+        let _ = set(db, "project", &path.to_string_lossy());
+        if let Some(k) = &self.known {
+            let _ = set(db, "mark", &mark_of(k));
+        }
     }
 
     fn put(&self, db: &Connection, media: &Media) -> Result<()> {
@@ -345,11 +472,28 @@ impl Writer {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             path = (2..).map(|n| path.with_file_name(format!("{stem} ({n}).{EXTENSION}"))).find(|p| !p.exists()).unwrap_or(path);
         }
+        // what could not be stored when it came is tried again: a board without its pictures is not saved
+        let waiting: Vec<String> = self.shared.pending.lock().unwrap().keys().filter(|h| used.contains(*h)).cloned().collect();
+        for hash in waiting {
+            if let Some(m) = self.shared.media.read().unwrap().get(&hash).cloned() {
+                self.put(db, &m)?;
+            }
+        }
         let part = path.with_extension(format!("{EXTENSION}-part"));
         let _ = fs::remove_file(&part);
+        let done = self.write_new(db, &path, &part, used);
+        if done.is_err() {
+            let _ = fs::remove_file(&part);
+        }
+        done?;
+        self.known = stamp(&path);
+        Ok(path)
+    }
+
+    fn write_new(&self, db: &Connection, path: &Path, part: &Path, used: &HashSet<String>) -> Result<()> {
         {
             // journal off is safe: a half-written part file is never used
-            let new = Connection::open(&part).map_err(err)?;
+            let new = Connection::open(part).map_err(err)?;
             new.execute_batch("PRAGMA page_size=16384; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;").map_err(err)?;
             new.execute_batch(SCHEMA).map_err(err)?;
         }
@@ -366,39 +510,43 @@ impl Writer {
         }
         db.execute_batch("DETACH new;").map_err(err)?;
         copied.map_err(err)?;
-        fs::OpenOptions::new().write(true).open(&part).and_then(|f| f.sync_all()).map_err(err)?;
-        self.back_up(&path);
+        fs::OpenOptions::new().write(true).open(part).and_then(|f| f.sync_all()).map_err(err)?;
+        // emptied, by a cut to another board perhaps: what was in it is kept in any case
+        back_up(path, used.is_empty());
         // a sync client can hold the file for a moment
         let mut tries = 0;
-        while let Err(e) = fs::rename(&part, &path) {
+        while let Err(e) = fs::rename(part, path) {
             tries += 1;
             if tries > 20 {
                 return Err(format!("{} is in use by another program ({e})", path.display()));
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        self.known = stamp(&path);
-        Ok(path)
+        Ok(())
     }
+}
 
-    /// Keep the last few versions, a while apart, in the app's own folder.
-    fn back_up(&mut self, path: &Path) {
-        if self.last_backup.is_some_and(|t| t.elapsed() < BACKUP_EVERY) || !path.exists() {
-            return;
-        }
-        self.last_backup = Some(Instant::now());
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let id = &blake3::hash(path.to_string_lossy().as_bytes()).to_hex()[..8];
-        let dir = paths::sub("backups").join(format!("{name}-{id}"));
-        let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if fs::create_dir_all(&dir).is_err() || fs::copy(path, dir.join(format!("{time}.{EXTENSION}"))).is_err() {
-            log::warn!("no backup of {}", path.display());
-        }
-        let mut old: Vec<PathBuf> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        old.sort();
-        for p in old.iter().rev().skip(BACKUPS) {
-            let _ = fs::remove_file(p);
-        }
+/// Keep the last few days, in the app's own folder. They are whole boards, so not more often.
+fn back_up(path: &Path, always: bool) {
+    if !path.exists() {
+        return;
+    }
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let id = &blake3::hash(path.to_string_lossy().as_bytes()).to_hex()[..8];
+    let dir = paths::sub("backups").join(format!("{name}-{id}"));
+    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let list = || fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path());
+    let last = list().filter_map(|p| p.file_stem()?.to_str()?.parse::<u64>().ok()).max().unwrap_or(0);
+    if !always && time.saturating_sub(last) < BACKUP_EVERY.as_secs() {
+        return;
+    }
+    if fs::create_dir_all(&dir).is_err() || fs::copy(path, dir.join(format!("{time}.{EXTENSION}"))).is_err() {
+        log::warn!("no backup of {}", path.display());
+    }
+    let mut old: Vec<PathBuf> = list().collect();
+    old.sort();
+    for p in old.iter().rev().skip(BACKUPS) {
+        let _ = fs::remove_file(p);
     }
 }
 
@@ -409,6 +557,40 @@ pub fn remove_work(work: &Path) {
         let _ = fs::remove_file(p);
     }
     let _ = fs::remove_file(lock_path(work));
+}
+
+/// Files that can be made again must not fill the disk: the oldest go. Runs on the side when the app starts.
+pub fn tidy() {
+    std::thread::spawn(|| {
+        for (folder, limit) in [("cache", 2u64 << 30), ("files", 2 << 30)] {
+            trim(&paths::sub(folder), limit);
+        }
+    });
+}
+fn trim(dir: &Path, limit: u64) {
+    // a folder with one file in it counts as that file
+    let inside = |p: PathBuf| if p.is_dir() { fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()).collect() } else { vec![p] };
+    let mut all: Vec<(SystemTime, u64, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|e| inside(e.path()))
+        .filter_map(|p| fs::metadata(&p).ok().filter(|m| m.is_file()).map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), p)))
+        .collect();
+    let mut total: u64 = all.iter().map(|f| f.1).sum();
+    all.sort();
+    for (_, size, p) in all {
+        if total <= limit {
+            break;
+        }
+        // one that is playing in another window can't be removed, and that is fine
+        if fs::remove_file(&p).is_ok() {
+            total -= size;
+            if let Some(d) = p.parent().filter(|d| *d != dir) {
+                let _ = fs::remove_dir(d);
+            }
+        }
+    }
 }
 
 /// Boards that were never saved, or were open when the app went down.
@@ -458,6 +640,7 @@ mod tests {
             bytes: bytes.len() as u64,
             alpha: false,
             linked: None,
+            source: None,
             url: None,
             duration: 0.0,
             fps: 0.0,
@@ -466,8 +649,21 @@ mod tests {
     fn wait(store: &Store) -> std::result::Result<PathBuf, String> {
         match store.events.recv_timeout(Duration::from_secs(20)).unwrap() {
             StoreEvent::Saved { path, .. } => Ok(path),
-            StoreEvent::SaveFailed(e) => Err(e),
+            StoreEvent::SaveFailed { error } | StoreEvent::Failed(error) => Err(error),
         }
+    }
+
+    #[test]
+    fn the_oldest_files_make_room() {
+        let dir = std::env::temp_dir().join(format!("reference-trim-{}", std::process::id()));
+        for n in 0..3 {
+            fs::create_dir_all(dir.join(n.to_string())).unwrap();
+            fs::write(dir.join(n.to_string()).join("f"), [0; 10]).unwrap();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        trim(&dir, 20);
+        assert!(!dir.join("0").exists() && dir.join("1/f").exists() && dir.join("2/f").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -497,6 +693,34 @@ mod tests {
         assert_eq!(wait(&store).unwrap(), file);
         again.save(file.clone(), &state, 1);
         assert_eq!(wait(&again).unwrap().file_name().unwrap(), "board (2).refboard");
+
+        // changed here and then the app went down, while another window saved the project: both are kept
+        let (down, _) = Store::open(&file, || {}).unwrap();
+        down.remember(&state);
+        down.close(true);
+        std::thread::sleep(Duration::from_millis(20));
+        store.save(file.clone(), &BoardState::default(), 3);
+        assert_eq!(wait(&store).unwrap(), file);
+        let left = left_behind();
+        assert_eq!(left.len(), 1);
+        let (back, _) = Store::resume(&left[0], || {}).unwrap();
+        back.save(file.clone(), &state, 1);
+        assert_eq!(wait(&back).unwrap().file_name().unwrap(), "board (3).refboard");
+        back.close(false);
+
+        // the file in the folder is given out by its own name, and never written over
+        let m = media("cccccccccccccccccccc", b"three");
+        store.put(m, Some(b"three".to_vec()));
+        store.set_home(Some(&file));
+        let refs = file.with_file_name("Refs");
+        fs::create_dir_all(&refs).unwrap();
+        fs::write(refs.join("a.png"), b"mine").unwrap();
+        assert_eq!(store.give("cccccccccccccccccccc").unwrap(), refs.join("a (2).png"));
+        assert_eq!(store.give("cccccccccccccccccccc").unwrap(), refs.join("a (2).png"));
+
+        // a job folder that moved is still found around the board
+        let found = find_file("/old drive/Nike/Refs/a.png", Some(file.parent().unwrap()), |p| p.exists());
+        assert_eq!(found.unwrap(), refs.join("a.png"));
 
         // an unsaved board is offered next time, a saved one is not
         again.close(false);
