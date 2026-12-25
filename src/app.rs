@@ -29,6 +29,7 @@ pub struct Solo {
     from: ItemId,
     /// The view to go back to.
     view: Camera,
+    fitted: Option<Fitted>,
 }
 
 pub struct Toast {
@@ -397,7 +398,7 @@ impl App {
                     Some(_) => self.end_solo(),
                     None if picked.is_empty() => self.say("Select something first"),
                     None => {
-                        self.solo = Some(self::Solo { items: picked, from: self.doc.board.next(), view: self.view.target() });
+                        self.solo = Some(self::Solo { items: picked, from: self.doc.board.next(), view: self.view.target(), fitted: self.canvas.fitted });
                         self.focus(area, true);
                     }
                 }
@@ -530,8 +531,10 @@ impl App {
     pub fn end_solo(&mut self) {
         if let Some(s) = self.solo.take() {
             let now = self.time();
-            self.view.go(s.view, now);
-            self.canvas.fitted = None;
+            // the window may have changed size since
+            let fit = s.fitted.zip(self.canvas.fitted_in).and_then(|(what, (area, _))| self.camera_for(area, what));
+            self.view.go(fit.unwrap_or(s.view), now);
+            self.canvas.fitted = s.fitted;
         }
     }
     /// Solo with nothing left in it would look like a lost board.

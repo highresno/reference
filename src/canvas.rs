@@ -312,7 +312,18 @@ impl App {
         let double = ups && self.ctx.input(|i| i.pointer.button_double_clicked(PointerButton::Primary));
         // a gesture goes on, and ends, where the pointer was last seen when it is gone from the window
         self.canvas.pointer = pos.or(self.canvas.pointer);
-        let known = if matches!(self.canvas.gesture, Gesture::None) { pos } else { self.canvas.pointer };
+        let mut known = if matches!(self.canvas.gesture, Gesture::None) { pos } else { self.canvas.pointer };
+        // a fast hand moves on before the frame is drawn: what it grabs is where the button went down
+        if (left || right || middle) && matches!(self.canvas.gesture, Gesture::None | Gesture::Crop { .. }) {
+            let at = self.ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
+                    _ => None,
+                })
+            });
+            known = at.or(known);
+            self.ctx.request_repaint();
+        }
         let Some(p) = known else {
             self.canvas.hover = None;
             return;
