@@ -1,7 +1,12 @@
+[workspace]
+members = [".", "launcher"]
+default-members = [".", "launcher"]
+
 [package]
 name = "reference"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 description = "A fast reference board for images, GIFs, video and vector files"
 
 [dependencies]
@@ -46,6 +51,13 @@ opt-level = 3
 lto = "thin"
 strip = true
 panic = "unwind"
+
+# What the update button builds on the owner's computer: quick to build again after a small change.
+[profile.local]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
 
 [profile.dev]
 opt-level = 1

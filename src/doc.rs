@@ -255,6 +255,16 @@ impl App {
             Err(e) => self.complain(e),
         }
     }
+    /// A working copy from before the app was updated. It may lie with the other channel, and is then left there as it is.
+    pub fn resume_from(&mut self, work: &Path) {
+        match store::adopt(work) {
+            Ok(work) => {
+                self.left_behind = store::left_behind();
+                self.resume(&work);
+            }
+            Err(e) => log::warn!("{}: {e}", work.display()),
+        }
+    }
     fn new_board(&mut self) {
         let wake = self.ctx.clone();
         match Store::create(move || wake.request_repaint()) {

@@ -24,6 +24,7 @@ mod share;
 mod store;
 mod theme;
 mod transform;
+mod update;
 
 use eframe::egui_wgpu::wgpu;
 use std::io::Write;
@@ -48,7 +49,14 @@ impl log::Log for FileLog {
 }
 
 fn main() -> eframe::Result {
-    if let Ok(f) = std::fs::File::create(paths::data().join("log.txt")) {
+    // how the update button sees that a new version can start at all
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("{}", option_env!("REFERENCE_COMMIT").unwrap_or(env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+    let log = paths::data().join("log.txt");
+    let _ = std::fs::rename(&log, log.with_file_name("log.before.txt"));
+    if let Ok(f) = std::fs::File::create(log) {
         let _ = log::set_boxed_logger(Box::new(FileLog(Mutex::new(f))));
         log::set_max_level(log::LevelFilter::Info);
     }
@@ -56,10 +64,12 @@ fn main() -> eframe::Result {
 
     let mut open: Vec<PathBuf> = Vec::new();
     let mut bench = None;
+    let mut resume = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
         match a.to_str() {
             Some("--check") => bench = args.next().map(|p| bench::Bench::new(p.into())),
+            Some("--resume") => resume = args.next().map(PathBuf::from),
             Some("--associate") => {
                 if let Err(e) = platform::associate() {
                     log::error!("{e}");
@@ -104,7 +114,7 @@ fn main() -> eframe::Result {
             ..Default::default()
         });
     }
-    eframe::run_native("reference", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, bench)?))))
+    eframe::run_native("reference", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, resume, bench)?))))
 }
 
 /// `\\?\C:\x` is right but no program shows it, and some can't open it.

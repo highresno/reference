@@ -208,6 +208,9 @@ impl Store {
         Self { shared, jobs, events }
     }
 
+    pub fn work(&self) -> PathBuf {
+        self.shared.work.clone()
+    }
     pub fn set_home(&self, board: Option<&Path>) {
         *self.shared.home.write().unwrap() = board.and_then(Path::parent).map(Path::to_path_buf);
     }
@@ -550,6 +553,16 @@ fn back_up(path: &Path, always: bool) {
     for p in old.iter().rev().skip(BACKUPS) {
         let _ = fs::remove_file(p);
     }
+}
+
+/// The working copy itself when it lies where this app keeps them, else a copy that does.
+pub fn adopt(work: &Path) -> Result<PathBuf> {
+    if work.parent() == Some(&paths::sub("work")) {
+        return Ok(work.into());
+    }
+    let own = fresh_work();
+    fs::copy(work, &own).map_err(err)?;
+    Ok(own)
 }
 
 pub fn remove_work(work: &Path) {

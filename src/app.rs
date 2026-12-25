@@ -15,6 +15,7 @@ use crate::share::{Copying, Outgoing, OwnCopy};
 use crate::store::{self, Recovered, Store};
 use crate::theme::{self, Tokens};
 use crate::transform::{Kind, Transform};
+use crate::update::Updates;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use egui::{Context, Pos2, Rect, ViewportCommand, WindowLevel, vec2};
 use std::collections::HashSet;
@@ -75,10 +76,13 @@ pub struct App {
     pub bench: Option<crate::bench::Bench>,
     /// Tab keys kept from egui.
     pub tabs: Vec<egui::Event>,
+    /// Only in an app that updates itself.
+    pub updates: Option<Updates>,
+    pub leaving_for_update: bool,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, bench: Option<crate::bench::Bench>) -> Result<Self, String> {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, resume: Option<PathBuf>, bench: Option<crate::bench::Bench>) -> Result<Self, String> {
         let ctx = cc.egui_ctx.clone();
         let gpu = Arc::new(Gpu::new(cc.wgpu_render_state.clone().ok_or("No graphics card was found")?));
         log::info!("graphics: {:?}", gpu.state.adapter.get_info());
@@ -130,10 +134,15 @@ impl App {
             frames: Default::default(),
             last_f: -10.0,
             release_pointer: false,
+            updates: if bench.is_none() { Updates::start(&ctx) } else { None },
+            leaving_for_update: false,
             bench,
             tabs: vec![],
             ctx,
         };
+        if let Some(work) = resume {
+            app.resume_from(&work);
+        }
         match open.as_slice() {
             [one] if one.extension().is_some_and(|e| e.eq_ignore_ascii_case(store::EXTENSION)) => app.open(one),
             [] => {}
@@ -226,12 +235,9 @@ impl App {
         }
         union(self.doc.board.items().iter().filter(|i| self.shown(i.id)).map(|i| i.bounds()))
     }
-    /// `b` as large as it can be in what the bar and the media panel leave free.
+    /// `b` as large as it can be in what the media panel leaves free.
     pub fn fit(&self, area: Rect, b: Rect) -> Camera {
         let mut free = area;
-        if area.height() > 240.0 {
-            free.min.y += theme::BAR;
-        }
         if self.prefs.panel {
             free.max.x -= crate::chrome::panel_width(area);
         }
@@ -535,6 +541,14 @@ impl App {
                     None => self.say("This did not come from a link"),
                 }
             }
+            Updates => {
+                if self.updates.is_some() {
+                    self.show_updates();
+                    self.chrome.ask_updates();
+                } else {
+                    self.say("This copy does not update itself");
+                }
+            }
             Performance => self.performance = !self.performance,
         }
         self.ctx.request_repaint();
@@ -658,6 +672,7 @@ impl eframe::App for App {
         self.keep_saved();
         self.watch_closing();
         self.watch_leaving();
+        self.watch_updates();
         self.desktop.keep_opacity(self.prefs.opacity);
     }
 
@@ -703,6 +718,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.leave_for_update();
         self.shut_for_good();
     }
 }

@@ -82,6 +82,8 @@ pub const CONTROL: f32 = 28.0;
 pub const BAR: f32 = 36.0;
 pub const PANEL: f32 = 248.0;
 pub const RADIUS: f32 = 3.0;
+/// The round button.
+pub const ROUND: f32 = 26.0;
 pub const RADIUS_POPOVER: f32 = 6.0;
 pub const S1: f32 = 4.0;
 pub const S2: f32 = 8.0;
@@ -125,6 +127,8 @@ pub mod icon {
     pub const DOWN: char = '\u{e00f}';
     pub const RIGHT: char = '\u{e010}';
     pub const PLAY: char = '\u{e011}';
+    pub const UPDATE: char = '\u{e012}';
+    pub const CHECK: char = '\u{e013}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {

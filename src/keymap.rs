@@ -77,6 +77,7 @@ pub enum Action {
     Reveal,
     Relink,
     OpenLink,
+    Updates,
     Performance,
 }
 use Action::*;
@@ -163,6 +164,7 @@ pub const COMMANDS: &[Command] = &[
     c(OpenLink, "open_link", "Open source link", "", "web url browser page", true),
     c(Theme, "theme", "Light or dark", "", "theme mode appearance", false),
     c(Keys, "keys", "Keyboard shortcuts", "", "hotkeys settings keymap", false),
+    c(Updates, "updates", "Updates", "", "version new channel stable experimental upgrade", false),
     c(Performance, "performance", "Performance numbers", "", "fps memory debug", false),
 ];
 

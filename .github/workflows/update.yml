@@ -1,0 +1,27 @@
+# The update button from install to a crash and back, on real Windows. Slow, so only when its parts change.
+name: Update button
+on:
+  push:
+    branches: [experimental]
+    paths: [src/update/**, src/paths.rs, launcher/**, tools/setup.ps1, tools/update-test.ps1, .github/workflows/update.yml]
+  workflow_dispatch:
+concurrency:
+  group: update-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - shell: powershell
+        run: ./tools/update-test.ps1 -Work "$env:RUNNER_TEMP\update test"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ${{ runner.temp }}/update test/shots

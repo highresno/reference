@@ -45,7 +45,8 @@ impl App {
         let name = crate::chrome::elide(painter, &folder.name, theme::medium(size), t.text, strip.max.x - arrow.max.x - edge);
         let name_at = Rect::from_min_size(pos2(arrow.max.x, strip.center().y - name.size().y / 2.0), name.size());
         if h > high {
-            let plate = Rect::from_min_max(strip.min, pos2((name_at.max.x + edge).min(strip.max.x), strip.max.y));
+            // almost room enough: the whole frame grows a little, without a step in its edge
+            let plate = Rect::from_min_max(strip.min, pos2(if h > high * 1.6 { (name_at.max.x + edge).min(strip.max.x) } else { strip.max.x }, strip.max.y));
             painter.rect_filled(plate, theme::RADIUS, t.raised);
         }
         let glyph = if folder.closed { icon::RIGHT } else { icon::DOWN };

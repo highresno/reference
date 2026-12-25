@@ -38,6 +38,8 @@ ICONS = [
     ("DOWN", "ArrowDown01"),
     ("RIGHT", "ArrowRight01"),
     ("PLAY", "Play"),
+    ("UPDATE", "ArrowReloadHorizontal"),
+    ("CHECK", "Tick02"),
 ]
 FIRST = 0xE000
 GRID = 24

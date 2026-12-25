@@ -1,5 +1,5 @@
 //! Everything around the canvas: the bar, the menu, search, the media panel and the dialogs.
-//! It keeps out of the way: the bar is only there while the pointer is in the window.
+//! It keeps out of the way: the bar is only there while the pointer is at the top of the window.
 
 use crate::app::App;
 use crate::board::{ItemId, MediaKind, Unit};
@@ -57,6 +57,7 @@ enum Popup {
     Name { text: String, new: bool },
     Keys { waiting: Option<&'static str>, taken: Option<Taken> },
     Opacity { at: Pos2, new: bool },
+    Updates { new: bool },
 }
 
 /// A key that was pressed for one command but belongs to another.
@@ -97,6 +98,16 @@ impl Chrome {
     }
     pub fn ask_keys(&mut self) {
         self.popup = Some(Popup::Keys { waiting: None, taken: None });
+    }
+    pub fn ask_updates(&mut self) {
+        self.popup = Some(Popup::Updates { new: true });
+    }
+    pub fn updates_open(&self) -> bool {
+        matches!(self.popup, Some(Popup::Updates { .. }))
+    }
+    /// It hangs under a button in the bar.
+    fn hangs_in_bar(&self) -> bool {
+        matches!(self.popup, Some(Popup::Opacity { .. } | Popup::Updates { .. }))
     }
     pub fn ask_opacity(&mut self, at: Pos2) {
         self.popup = Some(Popup::Opacity { at, new: true });
@@ -144,7 +155,7 @@ fn icon_button(ui: &mut Ui, t: &Tokens, glyph: char, name: &str, key: &str, on: 
 }
 
 /// The one row in menus and lists: name left, key or detail right.
-fn row(ui: &mut Ui, t: &Tokens, text: &str, detail: &str, enabled: bool, marked: bool) -> Response {
+pub fn row(ui: &mut Ui, t: &Tokens, text: &str, detail: &str, enabled: bool, marked: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL), if enabled { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     if enabled && (r.hovered() || marked) {
@@ -165,17 +176,17 @@ pub fn elide(painter: &egui::Painter, text: &str, font: egui::FontId, colour: Co
     painter.layout_job(job)
 }
 
-fn line(ui: &mut Ui, t: &Tokens) {
+pub fn line(ui: &mut Ui, t: &Tokens) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t.border));
 }
 
-fn button(ui: &mut Ui, t: &Tokens, text: &str, primary: bool) -> Response {
+pub fn button(ui: &mut Ui, t: &Tokens, text: &str, primary: bool) -> Response {
     let (fill, colour) = if primary { (t.accent, t.on_accent) } else { (t.raised, t.text) };
     ui.add(egui::Button::new(RichText::new(text).font(theme::medium(theme::TEXT_MD)).color(colour)).fill(fill).min_size(vec2(72.0, theme::CONTROL)))
 }
 
-fn popover(t: &Tokens) -> Frame {
+pub fn popover(t: &Tokens) -> Frame {
     Frame::new().fill(t.menu).stroke(Stroke::new(1.0, t.border)).corner_radius(theme::RADIUS_POPOVER).inner_margin(S1)
 }
 
@@ -198,11 +209,12 @@ impl App {
         if self.prefs.panel && !self.clean {
             self.panel(area, t);
         }
-        if !self.clean || self.chrome.modal() {
+        if !self.clean || self.chrome.hangs_in_bar() {
             self.bar(area, t);
         }
         self.popups(area, t);
         self.toasts_ui(area, t);
+        self.update_card(area, t);
         if self.drop_over {
             let p = self.ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("drop")));
             p.rect(area.shrink(4.0), theme::RADIUS_POPOVER, t.accent.gamma_multiply(0.12), Stroke::new(2.0, t.accent), StrokeKind::Inside);
@@ -215,12 +227,11 @@ impl App {
     // ---------- the bar ----------
 
     fn bar(&mut self, area: Rect, t: &'static Tokens) {
-        // in a small window the picture needs the room: only near the top there
-        let small = area.width() < 420.0 || area.height() < 320.0;
-        let zone = if small { Rect::from_min_size(area.min, vec2(area.width(), theme::BAR + S4)) } else { area };
+        // the pictures have the whole window: it is only there while the pointer is where it lies
+        let zone = Rect::from_min_size(area.min, vec2(area.width(), theme::BAR));
         let inside = self.ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| zone.contains(p)));
         let calm = matches!(self.canvas.gesture, crate::canvas::Gesture::None);
-        let shown = self.ctx.animate_bool_with_time(Id::unique("bar"), inside && calm || self.chrome.modal() || self.doc.board.items().is_empty(), theme::FADE_TIME);
+        let shown = self.ctx.animate_bool_with_time(Id::unique("bar"), inside && calm || self.chrome.hangs_in_bar(), theme::FADE_TIME);
         if shown <= 0.0 {
             return;
         }
@@ -255,6 +266,9 @@ impl App {
             if !narrow {
                 if icon_button(&mut right, t, if t.dark { icon::SUN } else { icon::MOON }, "Light or dark", "", false).clicked() {
                     run = Some(Action::Theme);
+                }
+                if self.updates.as_ref().is_some_and(|u| u.button(&mut right, t, self.chrome.updates_open())) {
+                    run = Some(Action::Updates);
                 }
                 if icon_button(&mut right, t, icon::PANEL, "Media panel", &self.keymap.label(Action::Panel), self.prefs.panel).clicked() {
                     run = Some(Action::Panel);
@@ -348,7 +362,7 @@ impl App {
 
     fn panel(&mut self, area: Rect, t: &'static Tokens) {
         let width = panel_width(area);
-        let rect = Rect::from_min_max(pos2(area.max.x - width, area.min.y + theme::BAR), area.max);
+        let rect = Rect::from_min_max(pos2(area.max.x - width, area.min.y), area.max);
         let mut out = false;
         Area::new(Id::unique("panel")).order(Order::Middle).fixed_pos(rect.min).constrain(false).show(&self.ctx.clone(), |ui| {
             ui.set_min_size(rect.size());
@@ -356,7 +370,7 @@ impl App {
             ui.interact(rect, Id::unique("panel back"), Sense::click_and_drag());
             ui.painter().rect_filled(rect, 0.0, t.surface);
             ui.painter().vline(rect.min.x, rect.y_range(), Stroke::new(1.0, t.border));
-            let mut ui = ui.new_child(UiBuilder::new().max_rect(rect.shrink(S2)));
+            let mut ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(0.0, theme::BAR), rect.max).shrink(S2)));
             let ui = &mut ui;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -679,6 +693,12 @@ impl App {
                 }
                 (r, new)
             }
+            Popup::Updates { new } => {
+                let Some(u) = &mut self.updates else { return };
+                let (r, stay) = u.popover(&ctx, area, t);
+                keep = stay;
+                (r, new)
+            }
             Popup::Keys { waiting, taken } => {
                 let r = self.keys_dialog(&ctx, area, t, waiting, taken);
                 // Esc while waiting for a key means that key is not wanted
@@ -707,7 +727,7 @@ impl App {
             &[FrameAll, Arrange, SelectAll, SelectVectors],
             &[Panel, OnTop, Opacity, CleanView, ClickThrough, Theme],
             &[New, Open, Save, SaveAs],
-            &[Search, Keys],
+            &[Search, Keys, Updates],
         ];
         let item: &[&[Action]] = &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
         let folder: &[&[Action]] = &[&[OpenFolder, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
@@ -737,6 +757,7 @@ impl App {
             ResetRotation => selected.iter().any(|i| i.rot != 0.0),
             OpenLink => selected.iter().any(|i| self.link_of(i).is_some()),
             Crop | CopyImage | CopyFile | Reveal => selected.iter().any(|i| i.media().is_some()),
+            Updates => self.updates.is_some(),
             _ => true,
         };
         let parts: Vec<Vec<Action>> = parts.iter().map(|p| p.iter().copied().filter(|a| fits(a)).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect();
