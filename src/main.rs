@@ -16,6 +16,7 @@ mod import;
 mod keymap;
 mod media;
 mod notes;
+mod panel;
 mod paths;
 mod platform;
 mod player;

@@ -24,7 +24,7 @@ ICONS = [
     ("CLOSE", "Cancel01"),
     ("MINIMIZE", "MinusSign"),
     ("MAXIMIZE", "Square"),
-    ("PANEL", "PanelRight"),
+    ("PANEL", "PanelRight"),  # not used now, but the order is fixed
     ("IMAGE", "Image02"),
     ("FILM", "Video01"),
     ("VECTOR", "PenTool03"),

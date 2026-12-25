@@ -82,8 +82,8 @@ pub struct Canvas {
     pub drop_to: Option<Option<FolderId>>,
     pub before_focus: Option<(ItemId, crate::camera::Camera)>,
     pub fitted: Option<Fitted>,
-    /// The window it was fitted in, and whether the panel was open.
-    pub fitted_in: Option<(Rect, bool)>,
+    /// The window it was fitted in, and what the media panel took of that.
+    pub fitted_in: Option<(Rect, f32)>,
     pub note: Option<(ItemId, String, bool)>,
     /// Where the pointer was last seen.
     pointer: Option<Pos2>,
@@ -116,15 +116,15 @@ impl App {
         if std::mem::take(&mut self.view.by_hand) {
             self.canvas.fitted = None;
         }
-        let window = (area, self.prefs.panel);
+        let window = (area, self.panel_takes(area));
         if area.width() > 10.0
             && self.canvas.fitted_in != Some(window)
             && let Some(what) = self.canvas.fitted
         {
             if let Some(to) = self.camera_for(area, what) {
-                // the panel slides the picture over; the window's edge takes it along
+                // the panel slides the picture over; an edge that is dragged takes it along
                 match self.canvas.fitted_in {
-                    Some((before, _)) if before == area => self.view.go(to, time),
+                    Some((before, _)) if before == area && !self.panel.dragging() => self.view.go(to, time),
                     _ => self.view.set(to),
                 }
             }
@@ -587,7 +587,7 @@ impl App {
         }
     }
 
-    fn window_edge(&self, area: Rect, p: Pos2) -> Option<egui::ResizeDirection> {
+    pub fn window_edge(&self, area: Rect, p: Pos2) -> Option<egui::ResizeDirection> {
         use egui::ResizeDirection::*;
         if self.ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             return None;
@@ -749,7 +749,7 @@ impl App {
     }
 }
 
-fn resize_icon(d: egui::ResizeDirection) -> CursorIcon {
+pub fn resize_icon(d: egui::ResizeDirection) -> CursorIcon {
     use egui::ResizeDirection::*;
     match d {
         North | South => CursorIcon::ResizeVertical,

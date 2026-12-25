@@ -17,10 +17,12 @@ pub struct Values {
     pub recent: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
     pub panel: bool,
+    /// Its width when it is open.
+    pub panel_width: f32,
 }
 impl Default for Values {
     fn default() -> Self {
-        Self { dark: true, on_top: true, opacity: 1.0, keys: Overrides::default(), recent: vec![], folders: vec![], panel: false }
+        Self { dark: true, on_top: true, opacity: 1.0, keys: Overrides::default(), recent: vec![], folders: vec![], panel: false, panel_width: crate::theme::PANEL }
     }
 }
 
@@ -107,6 +109,7 @@ fn merge(now: &Values, known: &Values, disk: Values) -> Values {
         recent: list(&now.recent, &known.recent, disk.recent, RECENT),
         folders: list(&now.folders, &known.folders, disk.folders, FOLDERS),
         panel: pick(&now.panel, &known.panel, disk.panel),
+        panel_width: pick(&now.panel_width, &known.panel_width, disk.panel_width),
     }
 }
 

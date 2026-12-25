@@ -9,6 +9,7 @@ use crate::export::Form;
 use crate::gpu::Gpu;
 use crate::import::{Imported, Progress};
 use crate::keymap::{Action, Keymap};
+use crate::panel::Panel;
 use crate::platform::{self, Desktop, DropEvent, Incoming};
 use crate::prefs::Prefs;
 use crate::share::{Copying, Outgoing, OwnCopy};
@@ -46,6 +47,7 @@ pub struct App {
     pub view: View,
     pub canvas: Canvas,
     pub chrome: Chrome,
+    pub panel: Panel,
     pub prefs: Prefs,
     pub keymap: Keymap,
     pub desktop: Desktop,
@@ -110,6 +112,7 @@ impl App {
             view: View::default(),
             canvas: Canvas::default(),
             chrome: Chrome::default(),
+            panel: Panel::default(),
             keymap: Keymap::new(&prefs.keys),
             prefs,
             desktop,
@@ -219,14 +222,19 @@ impl App {
             self.view.go(to, now);
             self.view.by_hand = false;
             self.canvas.fitted = Some(what);
-            self.canvas.fitted_in = Some((area, self.prefs.panel));
+            self.canvas.fitted_in = Some((area, self.panel_takes(area)));
         }
     }
     pub fn camera_for(&self, area: Rect, what: Fitted) -> Option<Camera> {
         match what {
             Fitted::Everything => Some(self.fit(area, self.shown_bounds()?)),
             Fitted::Part(b) => Some(self.fit(area, b)),
-            Fitted::Filling(b) => Some(View::fill(area, b)),
+            Fitted::Filling(b) => {
+                let free = self.free(area);
+                let mut to = View::fill(free, b);
+                to.centre -= (free.center() - area.center()) / to.zoom;
+                Some(to)
+            }
         }
     }
     pub fn shown_bounds(&self) -> Option<Rect> {
@@ -235,12 +243,13 @@ impl App {
         }
         union(self.doc.board.items().iter().filter(|i| self.shown(i.id)).map(|i| i.bounds()))
     }
+    /// What the media panel leaves for the pictures.
+    fn free(&self, area: Rect) -> Rect {
+        area.with_max_x(area.max.x - self.panel_takes(area))
+    }
     /// `b` as large as it can be in what the media panel leaves free.
     pub fn fit(&self, area: Rect, b: Rect) -> Camera {
-        let mut free = area;
-        if self.prefs.panel {
-            free.max.x -= crate::chrome::panel_width(area);
-        }
+        let free = self.free(area);
         let mut to = View::fit(free, b);
         to.centre -= (free.center() - area.center()) / to.zoom;
         to
@@ -473,7 +482,9 @@ impl App {
                     let screen = self.ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0)) * 0.9;
                     let want = b.size() * self.view.target().zoom;
                     let k = (screen.x / want.x).min(screen.y / want.y).min(1.0).max(160.0 / want.x).max(120.0 / want.y);
-                    self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(want * k));
+                    // the media panel, or its strip, goes beside the picture
+                    let beside = self.panel_takes(Rect::from_min_size(area.min, want * k));
+                    self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(want * k + vec2(beside, 0.0)));
                     self.fit_to(area, Fitted::Filling(b));
                 }
             }
@@ -494,10 +505,7 @@ impl App {
                     }
                 }
             }
-            Panel => {
-                self.prefs.panel = !self.prefs.panel;
-                self.prefs.save();
-            }
+            Panel => self.toggle_panel(area),
             Maximize => {
                 let on = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
                 self.ctx.send_viewport_cmd(ViewportCommand::Maximized(!on));

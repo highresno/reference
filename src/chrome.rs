@@ -1,14 +1,13 @@
-//! Everything around the canvas: the bar, the menu, search, the media panel and the dialogs.
+//! Everything around the canvas: the bar, the menu, search and the dialogs.
 //! It keeps out of the way: the bar is only there while the pointer is at the top of the window.
 
 use crate::app::App;
-use crate::board::{ItemId, MediaKind, Unit};
+use crate::board::{ItemId, Unit};
 use crate::doc::{Doc, Next};
 use crate::keymap::{Action, COMMANDS, Chord, Keymap, command};
 use crate::theme::{self, S1, S2, S3, S4, Tokens, icon};
 use egui::{
-    Align2, Area, Color32, Frame, Id, Key, Mesh, Order, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
-    ViewportCommand, pos2, vec2,
+    Align2, Area, Color32, Frame, Id, Key, Order, Pos2, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -23,7 +22,6 @@ mod label {
     pub const CANCEL: &str = "Cancel";
     pub const RENAME: &str = "Rename";
     pub const SEARCH_HINT: &str = "Search commands and media";
-    pub const PANEL_HINT: &str = "Search media";
     pub const OPACITY: &str = "Window opacity";
     pub const PRESS_KEY: &str = "Press a key";
     pub const NOTHING: &str = "Nothing found";
@@ -46,14 +44,6 @@ mod label {
     pub const KEEP_OLD: &str = "is already there. Save again to replace it";
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Filter {
-    All,
-    Images,
-    Video,
-    Vector,
-}
-
 enum Popup {
     Menu { at: Pos2, more: bool, new: bool },
     Search { text: String, pick: usize, new: bool },
@@ -71,17 +61,9 @@ struct Taken {
     by: Action,
 }
 
+#[derive(Default)]
 pub struct Chrome {
     popup: Option<Popup>,
-    filter: Filter,
-    find: String,
-    press: Option<(ItemId, Pos2)>,
-}
-
-impl Default for Chrome {
-    fn default() -> Self {
-        Self { popup: None, filter: Filter::All, find: String::new(), press: None }
-    }
 }
 
 impl Chrome {
@@ -218,12 +200,12 @@ pub fn popover(t: &Tokens) -> Frame {
     Frame::new().fill(t.menu).stroke(Stroke::new(1.0, t.border)).corner_radius(theme::RADIUS_POPOVER).inner_margin(S1)
 }
 
-fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     ui.add(TextEdit::singleline(text).hint_text(hint).desired_width(width).margin(vec2(S2, 6.0)).font(theme::sans(theme::TEXT_MD)))
 }
 
 /// Every word must be somewhere in it.
-fn matches(hay: &str, words: &str) -> bool {
+pub fn matches(hay: &str, words: &str) -> bool {
     let hay = hay.to_lowercase();
     words.to_lowercase().split_whitespace().all(|w| hay.contains(w))
 }
@@ -234,9 +216,7 @@ impl App {
         if self.doc.board.items().is_empty() && self.imports.is_empty() {
             self.start_screen(ui, area, t);
         }
-        if self.prefs.panel && !self.clean {
-            self.panel(area, t);
-        }
+        self.panel_ui(area, t);
         if !self.clean || self.chrome.hangs_in_bar() {
             self.bar(area, t);
         }
@@ -265,6 +245,8 @@ impl App {
         }
         let rect = Rect::from_min_size(area.min, vec2(area.width(), theme::BAR));
         let mut run = None;
+        // above the media panel, also after a click in that
+        self.ctx.move_to_top(egui::LayerId::new(Order::Middle, Id::unique("bar")));
         Area::new(Id::unique("bar")).order(Order::Middle).fixed_pos(area.min).constrain(false).show(&self.ctx.clone(), |ui| {
             ui.set_opacity(shown);
             let drag = ui.interact(rect, Id::unique("bar drag"), Sense::click_and_drag());
@@ -277,7 +259,6 @@ impl App {
                 run = Some(Action::Maximize);
             }
             let inner = rect.shrink2(vec2(S1, S1));
-            let narrow = area.width() < 380.0;
             let mut right = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::right_to_left(egui::Align::Center)));
             right.spacing_mut().item_spacing.x = 2.0;
             let maximized = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -291,11 +272,6 @@ impl App {
                 self.ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
             right.add_space(S2);
-            if !narrow {
-                if icon_button(&mut right, t, icon::PANEL, "Media panel", &self.keymap.label(Action::Panel), self.prefs.panel).clicked() {
-                    run = Some(Action::Panel);
-                }
-            }
             let mut room = right.available_rect_before_wrap();
             if area.width() >= 200.0 {
                 let opacity = if self.prefs.opacity < 0.999 { format!("{} {:.0}%", label::OPACITY_SHORT, self.prefs.opacity * 100.0) } else { label::OPACITY_SHORT.into() };
@@ -397,146 +373,6 @@ impl App {
         }
         if let Some(path) = open {
             self.go(Next::Open(path));
-        }
-    }
-
-    // ---------- the media panel ----------
-
-    fn panel(&mut self, area: Rect, t: &'static Tokens) {
-        let width = panel_width(area);
-        let rect = Rect::from_min_max(pos2(area.max.x - width, area.min.y), area.max);
-        let mut out = false;
-        Area::new(Id::unique("panel")).order(Order::Middle).fixed_pos(rect.min).constrain(false).show(&self.ctx.clone(), |ui| {
-            ui.set_min_size(rect.size());
-            ui.set_max_size(rect.size());
-            ui.interact(rect, Id::unique("panel back"), Sense::click_and_drag());
-            ui.painter().rect_filled(rect, 0.0, t.surface);
-            ui.painter().vline(rect.min.x, rect.y_range(), Stroke::new(1.0, t.border));
-            let mut ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(0.0, theme::BAR), rect.max).shrink(S2)));
-            let ui = &mut ui;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (f, name) in [(Filter::All, "All"), (Filter::Images, "Images"), (Filter::Video, "Video"), (Filter::Vector, "Vector")] {
-                    let on = self.chrome.filter == f;
-                    let text = RichText::new(name).font(theme::sans(theme::TEXT_SM)).color(if on { t.accent } else { t.muted });
-                    if ui
-                        .add(egui::Button::new(text).fill(if on { t.accent.gamma_multiply(0.18) } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).min_size(vec2(0.0, 24.0)))
-                        .clicked()
-                    {
-                        self.chrome.filter = f;
-                    }
-                }
-            });
-            let mut find = std::mem::take(&mut self.chrome.find);
-            field(ui, &mut find, label::PANEL_HINT, f32::INFINITY);
-            self.chrome.find = find;
-            ui.add_space(S1);
-            let list: Vec<_> = self
-                .doc
-                .board
-                .items()
-                .iter()
-                .rev()
-                .filter_map(|i| {
-                    let m = self.doc.media(i)?;
-                    let fits = match self.chrome.filter {
-                        Filter::All => true,
-                        Filter::Images => m.kind == MediaKind::Image,
-                        Filter::Video => matches!(m.kind, MediaKind::Video | MediaKind::Animation),
-                        Filter::Vector => m.kind == MediaKind::Vector || m.kind == MediaKind::File,
-                    };
-                    (fits && matches(&format!("{} {} {}", i.name, m.ext, m.name), &self.chrome.find)).then(|| (i.clone(), m))
-                })
-                .collect();
-            if list.is_empty() {
-                ui.label(RichText::new(label::NOTHING).font(theme::sans(theme::TEXT_SM)).color(t.muted));
-            }
-            let columns = 2;
-            let cell = (rect.width() - 2.0 * S2 - S2 - S1) / columns as f32;
-            let high = cell * 0.8 + 20.0;
-            ScrollArea::vertical().auto_shrink(false).show_rows(ui, high, list.len().div_ceil(columns), |ui, rows| {
-                for n in rows {
-                    ui.horizontal(|ui| {
-                        for (item, m) in list.iter().skip(n * columns).take(columns) {
-                            let (r, response) = ui.allocate_exact_size(vec2(cell, high), Sense::click_and_drag());
-                            let tile = Rect::from_min_size(r.min, vec2(cell, high - 20.0));
-                            let on = self.doc.board.is_selected(item.id);
-                            ui.painter().rect_filled(tile, theme::RADIUS, t.raised);
-                            let k = self.ctx.pixels_per_point();
-                            if let Some(id) = self.doc.pictures.get(m, cell * k, 1e7).filter(|_| m.kind != MediaKind::File) {
-                                let s = vec2(m.width, m.height);
-                                let s = s * ((tile.width() - 8.0) / s.x).min((tile.height() - 8.0) / s.y);
-                                if let Some(tone) = self.doc.pictures.tone(&m.hash)
-                                    && if t.dark { tone < 0.22 } else { tone > 0.85 }
-                                {
-                                    ui.painter().rect_filled(tile, theme::RADIUS, t.plate);
-                                }
-                                let mut mesh = Mesh::with_texture(id);
-                                mesh.add_rect_with_uv(Rect::from_center_size(tile.center(), s), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-                                ui.painter().add(Shape::mesh(mesh));
-                            } else {
-                                ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::FILE, theme::icon_font(20.0), t.muted);
-                            }
-                            let stroke = if on {
-                                Stroke::new(1.5, t.accent)
-                            } else if response.hovered() {
-                                Stroke::new(1.0, t.border_control)
-                            } else {
-                                Stroke::NONE
-                            };
-                            ui.painter().rect_stroke(tile, theme::RADIUS, stroke, StrokeKind::Inside);
-                            let kind = match m.kind {
-                                MediaKind::Image => icon::IMAGE,
-                                MediaKind::Video | MediaKind::Animation => icon::FILM,
-                                _ => icon::VECTOR,
-                            };
-                            ui.painter().text(pos2(r.min.x + 7.0, r.max.y - 9.0), Align2::CENTER_CENTER, kind, theme::icon_font(11.0), t.muted);
-                            let g = elide(ui.painter(), &item.name, theme::sans(theme::TEXT_SM - 1.0), t.muted, cell - 18.0);
-                            ui.painter().galley(pos2(r.min.x + 16.0, r.max.y - 9.0 - g.size().y / 2.0), g, t.muted);
-
-                            let held = self.ctx.input(|i| i.modifiers);
-                            if response.clicked() {
-                                self.doc.board.select(Some(item.id), held.command);
-                                if !held.command {
-                                    self.doc.board.reveal(item.id);
-                                }
-                                if !held.command {
-                                    self.focus(area, false);
-                                }
-                            }
-                            if response.secondary_clicked()
-                                && let Some(p) = response.interact_pointer_pos()
-                            {
-                                if !on {
-                                    self.doc.board.select(Some(item.id), false);
-                                }
-                                self.chrome.open_menu(p);
-                            }
-                            if response.drag_started()
-                                && let Some(p) = response.interact_pointer_pos()
-                            {
-                                self.chrome.press = Some((item.id, p));
-                            }
-                        }
-                    });
-                }
-            });
-            // from the panel straight into another program
-            if let Some((id, from)) = self.chrome.press {
-                let (p, down) = self.ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
-                if !down {
-                    self.chrome.press = None;
-                } else if p.is_some_and(|p| (p - from).length() > 8.0) {
-                    if !self.doc.board.is_selected(id) {
-                        self.doc.board.selection = [id].into();
-                    }
-                    self.chrome.press = None;
-                    out = true;
-                }
-            }
-        });
-        if out {
-            self.drag_out(None);
         }
     }
 
@@ -1037,10 +873,6 @@ struct Hit {
     detail: String,
     enabled: bool,
     score: u8,
-}
-
-pub fn panel_width(area: Rect) -> f32 {
-    theme::PANEL.min(area.width() * 0.75)
 }
 
 /// How long since, in the coarsest unit that says something.
