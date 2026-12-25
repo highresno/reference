@@ -21,6 +21,7 @@ mod paths;
 mod platform;
 mod player;
 mod prefs;
+mod seethrough;
 mod share;
 mod store;
 mod theme;
@@ -87,6 +88,7 @@ fn main() -> eframe::Result {
         .with_title("Reference")
         .with_app_id("reference")
         .with_decorations(false)
+        .with_transparent(true)
         .with_inner_size([960.0, 640.0])
         .with_min_inner_size([160.0, 120.0])
         .with_icon(icon());
@@ -104,6 +106,8 @@ fn main() -> eframe::Result {
     };
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
         setup.power_preference = wgpu::PowerPreference::HighPerformance;
+        // the only way DX12 shows a window that is partly see-through
+        setup.instance_descriptor.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
         if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
             // the driver path every Windows machine has, and the one that is tested
             setup.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;

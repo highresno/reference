@@ -17,7 +17,9 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{BHID_DataObject, DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop};
-use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetCursorPos, GetLayeredWindowAttributes, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+};
 use windows::core::{HSTRING, Ref, Result as WinResult, implement};
 
 const MAX_BYTES: usize = 1 << 30;
@@ -378,8 +380,14 @@ impl Desktop {
     pub fn keep_opacity(&self, opacity: f32) {
         let Some(hwnd) = self.hwnd else { return };
         // SAFETY: only reads the style of our own window.
-        if opacity < 0.999 && unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_LAYERED.0 as isize == 0 {
+        let layered = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_LAYERED.0 as isize != 0;
+        if opacity < 0.999 && !layered {
             self.set_opacity(opacity);
+        }
+        // click-through makes the window layered, and Windows shows no such window before it has a value
+        // SAFETY: our own window; nothing is written when it already has one.
+        if layered && unsafe { GetLayeredWindowAttributes(hwnd, None, None, None) }.is_err() {
+            let _ = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), (opacity.clamp(0.1, 1.0) * 255.0) as u8, LWA_ALPHA) };
         }
     }
 

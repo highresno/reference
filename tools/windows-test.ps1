@@ -12,6 +12,12 @@ public static class W {
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr h, out uint key, out byte alpha, out uint flags);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  public static IntPtr At(int x, int y) { return GetAncestor(WindowFromPoint(new Point(x, y)), 2); }
+  public static Color Pixel(int x, int y) {
+    using (var i = new Bitmap(1, 1)) { using (var g = Graphics.FromImage(i)) g.CopyFromScreen(x, y, 0, 0, i.Size); return i.GetPixel(0, 0); }
+  }
   public static void Down() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); }
   public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
   public static void Move(int x, int y) { mouse_event(0x8001, x * 65536 / Screen.PrimaryScreen.Bounds.Width + 1, y * 65536 / Screen.PrimaryScreen.Bounds.Height + 1, 0, UIntPtr.Zero); }
@@ -74,16 +80,14 @@ $text = $d.GetData('UnicodeText'); Expect ($text -like '*<svg*') 'SVG code as te
 Expect (-not ($kinds -contains 'Bitmap' -or $kinds -contains 'PNG')) 'no pixels that a program could pick instead'
 $pdf = $d.GetData('Portable Document Format'); if ($pdf) { $b = New-Object byte[] 4; $pdf.Read($b, 0, 4) | Out-Null; Expect ([Text.Encoding]::ASCII.GetString($b) -eq '%PDF') 'the PDF is a PDF' }
 
-# 3. dragging in and out, on top, see-through
+# 3. dragging in and out, on top
 $env:REFERENCE_DATA = "$Out\data2"; New-Item -ItemType Directory -Force $env:REFERENCE_DATA | Out-Null
 '{"opacity":0.6,"on_top":true}' | Set-Content -Encoding ascii "$env:REFERENCE_DATA\settings.json"
 $p = Start-Process $App -PassThru
 Start-Sleep 6; $p.Refresh(); $h = $p.MainWindowHandle
 [W]::SetWindowPos($h, [IntPtr]::Zero, 300, 60, 700, 600, 0x14) | Out-Null
-$ex = [W]::GetWindowLong($h, -20); $key = [uint32]0; $alpha = [byte]0; $flags = [uint32]0
-[W]::GetLayeredWindowAttributes($h, [ref]$key, [ref]$alpha, [ref]$flags) | Out-Null
+$ex = [W]::GetWindowLong($h, -20)
 Expect (($ex -band 8) -ne 0) 'always on top'
-Expect ($alpha -eq 153) "see-through (alpha $alpha of 255)"
 $svg = (Get-ChildItem $Media -Filter *.svg)[0].FullName
 $form = New-Object Other(, [string[]]@($svg))
 [Go]::Drags($form, $h, $Out)
@@ -96,5 +100,42 @@ Expect ($form.Got.Count -eq 1 -and (Test-Path $form.Got[0]) -and $form.Got[0].En
 $p.CloseMainWindow() | Out-Null
 Expect ($p.WaitForExit(8000)) 'closes when asked'
 if (-not $p.HasExited) { $p.Kill() }
+
+# 4. see-through, over a window of one colour: the whole window, only the background, and nothing left but the bar
+$back = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '200,40'; Size = '800,680'; BackColor = 'Lime'; TopMost = $true }
+$back.Show(); [Windows.Forms.Application]::DoEvents()
+$red = "$Out\red.png"; $i = New-Object Drawing.Bitmap 800, 400; $g = [Drawing.Graphics]::FromImage($i); $g.Clear([Drawing.Color]::Red); $g.Dispose(); $i.Save($red); $i.Dispose()
+function Look($name, $opacity, $only) {
+  $env:REFERENCE_DATA = "$Out\$name"; New-Item -ItemType Directory -Force $env:REFERENCE_DATA | Out-Null
+  "{`"opacity`":$opacity,`"background_only`":$only,`"on_top`":true}" | Set-Content -Encoding ascii "$env:REFERENCE_DATA\settings.json"
+  [W]::Move(100, 700)
+  $script:p = Start-Process $App -ArgumentList "`"$red`"" -PassThru
+  Start-Sleep 7; $script:p.Refresh(); $script:h = $script:p.MainWindowHandle
+  [W]::SetWindowPos($script:h, [IntPtr]::Zero, 300, 60, 600, 600, 0x14) | Out-Null
+  Start-Sleep 2; [Windows.Forms.Application]::DoEvents(); [Go]::Shot("$Out\see-$name.png")
+  $script:picture = [W]::Pixel(600, 360); $script:ground = [W]::Pixel(600, 600); $script:bar = [W]::Pixel(500, 75)
+  "$name  picture $picture  background $ground  bar $bar"
+}
+function Done { $script:p.Kill(); $script:p.WaitForExit() }
+function Near($a, $b) { [Math]::Abs($a - $b) -le 12 }
+Look 'solid' 1 'false'
+Expect ((Near $picture.R 255) -and $picture.G -lt 12 -and $ground.G -lt 60) 'solid at 100 %'
+Done
+Look 'whole' 0.5 'false'
+Expect ((Near $picture.R 128) -and (Near $picture.G 128) -and $ground.G -gt 120) 'the whole window at 50 %'
+Done
+Look 'background' 0.5 'true'
+Expect ((Near $picture.R 255) -and $picture.G -lt 12 -and $ground.G -gt 120 -and $ground.G -lt 180) 'only the background at 50 %'
+Done
+Look 'background-gone' 0 'true'
+Expect ((Near $picture.R 255) -and $picture.G -lt 12 -and $ground.G -gt 243) 'only the pictures at 0 %'
+Done
+Look 'gone' 0 'false'
+Expect ($picture.R -lt 12 -and $picture.G -gt 243 -and $ground.G -gt 243 -and $bar.G -gt 243) 'nothing at 0 %'
+Expect ([W]::At(600, 360) -eq $h -and [W]::At(500, 75) -eq $h) 'the pointer still meets the window at 0 %'
+[W]::Move(500, 90); [W]::Move(500, 75); Start-Sleep 1; [Go]::Shot("$Out\see-gone-bar.png"); $bar = [W]::Pixel(420, 75); "bar $bar"
+Expect ($bar.G -gt 200 -and $bar.G -lt 235) 'the bar comes back at 0 % when the pointer is there'
+Done; $back.Close()
+
 if ($script:bad) { "$($script:bad) failed"; exit 1 }
 'All good'

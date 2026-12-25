@@ -18,6 +18,7 @@ impl App {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, t.bg);
         self.draw_board(&painter, area, t);
+        self.fade(&painter, area, self.fades().ground);
 
         let seen = Rect::from_min_max(self.view.to_board(area, area.min), self.view.to_board(area, area.max));
         let middle = seen.center();

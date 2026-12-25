@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 /// Text shown to the user that is not the name of a command.
-mod label {
+pub mod label {
     pub const DROP: &str = "Drop or paste anything";
     pub const RECENT: &str = "Recent boards";
     pub const SAVE_IN: &str = "Save in";
@@ -30,6 +30,7 @@ mod label {
     pub const SWAP_KEYS: &str = "Swap";
     pub const OPEN_FOLDER: &str = "Open folder";
     pub const CLOSE_FOLDER: &str = "Close folder";
+    pub const BACKGROUND_ONLY: &str = "Background only";
     pub const OPACITY_SHORT: &str = "Opacity";
     pub const END_SOLO: &str = "End solo";
     pub const LIGHT_MODE: &str = "Light mode";
@@ -196,6 +197,16 @@ pub fn button(ui: &mut Ui, t: &Tokens, text: &str, primary: bool) -> Response {
     ui.add(egui::Button::new(RichText::new(text).font(theme::medium(theme::TEXT_MD)).color(colour)).fill(fill).min_size(vec2(72.0, theme::CONTROL)))
 }
 
+/// A switch. True = it was clicked.
+pub fn toggle(ui: &mut Ui, t: &Tokens, on: bool, name: &str) -> bool {
+    let (r, response) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
+    let (fill, edge, knob) = if on { (t.accent, t.accent, t.on_accent) } else { (t.raised, t.border_control, t.border_control) };
+    ui.painter().rect(r, r.height() / 2.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+    ui.painter().circle_filled(pos2(if on { r.max.x - 9.0 } else { r.min.x + 9.0 }, r.center().y), 5.5, knob);
+    response.clicked()
+}
+
 pub fn popover(t: &Tokens) -> Frame {
     Frame::new().fill(t.menu).stroke(Stroke::new(1.0, t.border)).corner_radius(theme::RADIUS_POPOVER).inner_margin(S1)
 }
@@ -217,8 +228,13 @@ impl App {
             self.start_screen(ui, area, t);
         }
         self.panel_ui(area, t);
-        if !self.clean || self.chrome.hangs_in_bar() {
-            self.bar(area, t);
+        // a window that is all but gone is found again by its bar, also in clean view
+        if !(!self.clean || self.chrome.hangs_in_bar() || self.faint()) || !self.bar(area, t) {
+            // the bar fades what lies under it before it is painted itself
+            let layer = egui::LayerId::new(Order::Middle, Id::unique("fade board"));
+            self.ctx.move_to_top(layer);
+            self.ctx.set_sublayer(crate::panel::edge_layer(), layer);
+            self.fade(&self.ctx.layer_painter(layer), area, self.fades().board);
         }
         self.popups(area, t);
         self.toasts_ui(area, t);
@@ -234,23 +250,32 @@ impl App {
 
     // ---------- the bar ----------
 
-    fn bar(&mut self, area: Rect, t: &'static Tokens) {
+    /// False = it is hidden.
+    fn bar(&mut self, area: Rect, t: &'static Tokens) -> bool {
         // the pictures have the whole window: it is only there while the pointer is where it lies
         let zone = Rect::from_min_size(area.min, vec2(area.width(), theme::BAR));
         let inside = self.ctx.input(|i| i.pointer.latest_pos().is_some_and(|p| zone.contains(p)));
         let calm = matches!(self.canvas.gesture, crate::canvas::Gesture::None);
-        let shown = self.ctx.animate_bool_with_time(Id::unique("bar"), inside && calm || self.chrome.hangs_in_bar(), theme::FADE_TIME);
+        let hello = if self.faint() { self.see.hello - self.time() } else { 0.0 };
+        if hello > 0.0 {
+            self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(hello));
+        }
+        let shown = self.ctx.animate_bool_with_time(Id::unique("bar"), inside && calm || self.chrome.hangs_in_bar() || hello > 0.0, theme::FADE_TIME);
         if shown <= 0.0 {
-            return;
+            return false;
         }
         let rect = Rect::from_min_size(area.min, vec2(area.width(), theme::BAR));
         let mut run = None;
         // above the media panel, also after a click in that
-        self.ctx.move_to_top(egui::LayerId::new(Order::Middle, Id::unique("bar")));
+        let layer = egui::LayerId::new(Order::Middle, Id::unique("bar"));
+        self.ctx.move_to_top(layer);
+        self.ctx.set_sublayer(crate::panel::edge_layer(), layer);
+        let fades = self.fades();
         Area::new(Id::unique("bar")).order(Order::Middle).fixed_pos(area.min).constrain(false).show(&self.ctx.clone(), |ui| {
+            self.fade(ui.painter(), area, fades.board);
             ui.set_opacity(shown);
             let drag = ui.interact(rect, Id::unique("bar drag"), Sense::click_and_drag());
-            ui.painter().rect_filled(rect, 0.0, t.surface.gamma_multiply(0.94));
+            ui.painter().rect_filled(rect, 0.0, t.surface.gamma_multiply(0.94 * fades.surface));
             ui.painter().hline(rect.x_range(), rect.max.y, Stroke::new(1.0, t.border));
             if drag.drag_started_by(egui::PointerButton::Primary) {
                 self.ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -274,11 +299,10 @@ impl App {
             right.add_space(S2);
             let mut room = right.available_rect_before_wrap();
             if area.width() >= 200.0 {
-                let opacity = if self.prefs.opacity < 0.999 { format!("{} {:.0}%", label::OPACITY_SHORT, self.prefs.opacity * 100.0) } else { label::OPACITY_SHORT.into() };
                 let solo = self.keymap.label(Action::Solo);
                 let mut tools = vec![
                     (Action::OnTop, icon::PIN, command(Action::OnTop).name.to_string(), String::new(), self.prefs.on_top),
-                    (Action::Opacity, icon::OPACITY, opacity, String::new(), self.prefs.opacity < 0.999),
+                    (Action::Opacity, icon::OPACITY, self.opacity_name(), String::new(), self.prefs.opacity < 0.999),
                 ];
                 if self.solo.is_some() {
                     tools.push((Action::Solo, icon::SOLO, label::END_SOLO.into(), solo, true));
@@ -330,6 +354,7 @@ impl App {
         if let Some(a) = run {
             self.run(a, area);
         }
+        true
     }
 
     // ---------- empty ----------
@@ -408,13 +433,24 @@ impl App {
                         ui.label(RichText::new(label::OPACITY).font(theme::sans(theme::TEXT_SM)).color(t.muted));
                         let mut percent = (self.prefs.opacity * 100.0).round();
                         ui.spacing_mut().slider_width = 140.0;
-                        let s = ui.add(egui::Slider::new(&mut percent, 15.0..=100.0).step_by(1.0).suffix("%").fixed_decimals(0).trailing_fill(true));
+                        let s = ui.add(egui::Slider::new(&mut percent, (self.see.least() * 100.0)..=100.0).step_by(1.0).suffix("%").fixed_decimals(0).trailing_fill(true));
                         if s.changed() {
                             self.prefs.opacity = percent / 100.0;
-                            self.desktop.set_opacity(self.prefs.opacity);
+                            self.desktop.set_opacity(self.window_opacity());
                         }
                         if s.drag_stopped() {
                             self.prefs.save();
+                        }
+                        if self.see.works() {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(label::BACKGROUND_ONLY).font(theme::sans(theme::TEXT_MD)).color(t.text));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if toggle(ui, t, self.prefs.background_only, label::BACKGROUND_ONLY) {
+                                        self.prefs.background_only = !self.prefs.background_only;
+                                        self.prefs.save();
+                                    }
+                                });
+                            });
                         }
                         line(ui, t);
                         if row(ui, t, command(Action::ClickThrough).name, "", true, false).clicked() {

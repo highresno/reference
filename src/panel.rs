@@ -90,6 +90,11 @@ fn columns(width: f32) -> (usize, f32) {
     (n, (room - S2 * (n - 1) as f32) / n as f32)
 }
 
+/// The topmost layer of the panel. What must lie above the panel follows it.
+pub fn edge_layer() -> LayerId {
+    LayerId::new(Order::Middle, Id::unique("panel edge"))
+}
+
 impl App {
     fn panel_width(&self, area: Rect) -> Option<f32> {
         self.prefs.panel.then(|| open_width(self.prefs.panel_width, self.panel.squeezed, area.width())).flatten()
@@ -136,7 +141,7 @@ impl App {
         let open = self.panel_width(area);
         let x = area.max.x - open.unwrap_or(0.0);
         let reach = Rect::from_x_y_ranges(if open.is_some() { x - REACH..=x + REACH } else { x - GRIP..=x }, area.y_range());
-        let id = Id::unique("panel edge");
+        let id = edge_layer().id;
         // above the panel, also after a click in that
         self.ctx.move_to_top(LayerId::new(Order::Middle, id));
         let calm = matches!(self.canvas.gesture, Gesture::None) && !self.chrome.modal();
@@ -197,7 +202,7 @@ impl App {
             ui.set_min_size(rect.size());
             ui.set_max_size(rect.size());
             ui.interact(rect, Id::unique("panel back"), Sense::click_and_drag());
-            ui.painter().rect_filled(rect, 0.0, t.surface);
+            ui.painter().rect_filled(rect, 0.0, t.surface.gamma_multiply(self.fades().surface));
             let mut ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(0.0, theme::BAR), rect.max).shrink(S2)));
             let ui = &mut ui;
             ui.horizontal_wrapped(|ui| {

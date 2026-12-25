@@ -3,9 +3,9 @@
 use super::engine::{Change, Channel, Step, ago, short};
 use super::{Kind, Updates, key};
 use crate::app::App;
-use crate::chrome::{button, line, popover};
+use crate::chrome::{button, line, popover, toggle};
 use crate::theme::{self, S1, S2, S3, S4, Tokens, icon};
-use egui::{Align, Align2, Area, Color32, Frame, Id, Layout, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align, Align2, Area, Color32, Frame, Id, Layout, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, vec2};
 use std::sync::atomic::Ordering;
 
 mod label {
@@ -54,14 +54,6 @@ fn change(ui: &mut Ui, t: &Tokens, c: &Change, more: &str) {
     text(ui, &c.message, theme::TEXT_MD, t.text);
     text(ui, format!("{} · {}{more}", short(&c.commit), ago(c.time)), theme::TEXT_SM, t.muted);
     ui.add_space(S1);
-}
-fn toggle(ui: &mut Ui, t: &Tokens, on: bool, name: &str) -> bool {
-    let (r, response) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
-    let (fill, edge, knob) = if on { (t.accent, t.accent, t.on_accent) } else { (t.raised, t.border_control, t.border_control) };
-    ui.painter().rect(r, r.height() / 2.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
-    ui.painter().circle_filled(pos2(if on { r.max.x - 9.0 } else { r.min.x + 9.0 }, r.center().y), 5.5, knob);
-    response.clicked()
 }
 impl Updates {
     /// What the menu says beside "Updates": how far a build is, or that there is something new.

@@ -12,6 +12,7 @@ use crate::keymap::{Action, Keymap};
 use crate::panel::Panel;
 use crate::platform::{self, Desktop, DropEvent, Incoming};
 use crate::prefs::Prefs;
+use crate::seethrough::SeeThrough;
 use crate::share::{Copying, Outgoing, OwnCopy};
 use crate::store::{self, Recovered, Store};
 use crate::theme::{self, Tokens};
@@ -78,6 +79,7 @@ pub struct App {
     pub bench: Option<crate::bench::Bench>,
     /// Tab keys kept from egui.
     pub tabs: Vec<egui::Event>,
+    pub see: SeeThrough,
     /// Only in an app that updates itself.
     pub updates: Option<Updates>,
     pub leaving_for_update: bool,
@@ -101,7 +103,7 @@ impl App {
             let _ = send.send(e);
             wake.request_repaint();
         });
-        desktop.set_opacity(prefs.opacity);
+        let see = SeeThrough::new(&gpu.state);
         let left_behind = store::left_behind();
         store::tidy();
         let wake = ctx.clone();
@@ -116,6 +118,7 @@ impl App {
             keymap: Keymap::new(&prefs.keys),
             prefs,
             desktop,
+            see,
             toasts: vec![],
             imports: vec![],
             left_behind,
@@ -143,6 +146,7 @@ impl App {
             tabs: vec![],
             ctx,
         };
+        app.desktop.set_opacity(app.window_opacity());
         if let Some(work) = resume {
             app.resume_from(&work);
         }
@@ -630,7 +634,10 @@ impl App {
             self.click_through = false;
             self.ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
             self.apply_on_top();
-            self.desktop.set_opacity(self.prefs.opacity);
+            self.desktop.set_opacity(self.window_opacity());
+        }
+        if focused && !self.was_focused {
+            self.say_hello();
         }
         self.was_focused = focused;
     }
@@ -676,7 +683,7 @@ impl eframe::App for App {
         self.watch_closing();
         self.watch_leaving();
         self.watch_updates();
-        self.desktop.keep_opacity(self.prefs.opacity);
+        self.desktop.keep_opacity(self.window_opacity());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -690,6 +697,7 @@ impl eframe::App for App {
         self.doc.pictures.begin();
         self.canvas_ui(ui, area);
         self.chrome_ui(ui, area);
+        self.fade_all(area);
         self.doc.pictures.end();
         let zoom = self.view.target().zoom;
         self.doc.players.end(zoom);
@@ -717,7 +725,8 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        self.tokens().bg.to_normalized_gamma_f32()
+        // what is faded must not get a solid edge from a pixel the board does not reach
+        if self.prefs.opacity < 0.999 { [0.0; 4] } else { self.tokens().bg.to_normalized_gamma_f32() }
     }
 
     fn on_exit(&mut self) {

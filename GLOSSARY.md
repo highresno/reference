@@ -18,6 +18,8 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Fit window to selection | `Action::FitWindow` | src/app.rs | |
 | Refs | `Store::give_folder` | src/store.rs | Folder beside the board for files other programs may link to |
 | Previous / next frame or item | `Action::FrameBack`, `FrameOn` | src/keymap.rs | Was "One frame back / forward" |
+| Window opacity | `Prefs::opacity`, `Fades` | src/seethrough.rs | 0 to 100 %. The bar and what opens from it never go under `FLOOR` (15 %) |
+| Background only | `Prefs::background_only` | src/seethrough.rs | In the opacity popover: the pictures stay solid |
 | Click-through | `Action::ClickThrough` | src/app.rs | |
 | All commands and keys | `COMMANDS` | src/keymap.rs | The one place for their names |
 | Updates | `Updates` | src/update | In the right-click menu of the empty board; was a round button in the bar until 2026-12-25. Stable is `main`, Experimental is `experimental` |

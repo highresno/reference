@@ -13,6 +13,8 @@ pub struct Values {
     pub dark: bool,
     pub on_top: bool,
     pub opacity: f32,
+    /// The pictures stay solid when the window is see-through.
+    pub background_only: bool,
     pub keys: Overrides,
     pub recent: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
@@ -22,7 +24,17 @@ pub struct Values {
 }
 impl Default for Values {
     fn default() -> Self {
-        Self { dark: true, on_top: true, opacity: 1.0, keys: Overrides::default(), recent: vec![], folders: vec![], panel: false, panel_width: crate::theme::PANEL }
+        Self {
+            dark: true,
+            on_top: true,
+            opacity: 1.0,
+            background_only: false,
+            keys: Overrides::default(),
+            recent: vec![],
+            folders: vec![],
+            panel: false,
+            panel_width: crate::theme::PANEL,
+        }
     }
 }
 
@@ -105,6 +117,7 @@ fn merge(now: &Values, known: &Values, disk: Values) -> Values {
         dark: pick(&now.dark, &known.dark, disk.dark),
         on_top: pick(&now.on_top, &known.on_top, disk.on_top),
         opacity: pick(&now.opacity, &known.opacity, disk.opacity),
+        background_only: pick(&now.background_only, &known.background_only, disk.background_only),
         keys: pick(&now.keys, &known.keys, disk.keys),
         recent: list(&now.recent, &known.recent, disk.recent, RECENT),
         folders: list(&now.folders, &known.folders, disk.folders, FOLDERS),

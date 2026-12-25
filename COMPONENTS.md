@@ -6,9 +6,11 @@
 | Button with icon and name in the bar | `tool_button` | src/chrome.rs |
 | Row in a menu, list or search | `row` | src/chrome.rs |
 | Button in a dialog | `button` | src/chrome.rs |
+| Switch | `toggle` | src/chrome.rs |
 | Text field | `field` | src/chrome.rs |
 | Popover and menu surface | `popover` | src/chrome.rs |
 | Dialog | `dialog` | src/chrome.rs |
+| Fading part of the frame | `App::fade`, `Fades` | src/seethrough.rs |
 | Short message | `App::say`, `App::complain` | src/app.rs |
 | Colours, sizes, fonts, icons | `Tokens` and constants | src/theme.rs |
 | Move, scale, rotate | `Transform` | src/transform.rs |
