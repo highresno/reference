@@ -19,6 +19,6 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Previous / next frame or item | `Action::FrameBack`, `FrameOn` | src/keymap.rs | Was "One frame back / forward" |
 | Click-through | `Action::ClickThrough` | src/app.rs | |
 | All commands and keys | `COMMANDS` | src/keymap.rs | The one place for their names |
-| Updates | `Updates` | src/update | The round button. Stable is `main`, Experimental is `experimental` |
+| Updates | `Updates` | src/update | In the right-click menu of the empty board; was a round button in the bar until 2026-12-25. Stable is `main`, Experimental is `experimental` |
 | Update home | `paths::home` | src/paths.rs | `%LOCALAPPDATA%\ReferenceApp`, made by tools/setup.ps1 |
 | Launcher | `reference-launcher` | launcher/ | Starts the app and swaps versions while it is closed |

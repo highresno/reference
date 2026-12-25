@@ -539,7 +539,7 @@ impl App {
             Updates => {
                 if self.updates.is_some() {
                     self.show_updates();
-                    self.chrome.ask_updates();
+                    self.chrome.ask_updates(area.right_top() + vec2(-crate::theme::S2, crate::theme::S2));
                 } else {
                     self.say("This copy does not update itself");
                 }

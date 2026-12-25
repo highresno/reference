@@ -1,17 +1,16 @@
-//! What the update button looks like: the button, its popover, the card in the corner and the cover.
+//! What the updates look like: the popover, the card in the corner and the cover.
 
 use super::engine::{Change, Channel, Step, ago, short};
 use super::{Kind, Updates, key};
 use crate::app::App;
 use crate::chrome::{button, line, popover};
 use crate::theme::{self, S1, S2, S3, S4, Tokens, icon};
-use egui::{Align, Align2, Area, Color32, Frame, Id, Layout, Order, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use std::f32::consts::{PI, TAU};
+use egui::{Align, Align2, Area, Color32, Frame, Id, Layout, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use std::sync::atomic::Ordering;
 
 mod label {
     pub const TITLE: &str = "Updates";
-    pub const AVAILABLE: &str = "Update available";
+    pub const NEW: &str = "New version";
     pub const UPDATING: &str = "Updating";
     pub const CHECKING: &str = "Checking";
     pub const CHECK: &str = "Check for updates";
@@ -64,48 +63,25 @@ fn toggle(ui: &mut Ui, t: &Tokens, on: bool, name: &str) -> bool {
     ui.painter().circle_filled(pos2(if on { r.max.x - 9.0 } else { r.min.x + 9.0 }, r.center().y), 5.5, knob);
     response.clicked()
 }
-fn arc(at: egui::Pos2, radius: f32, part: f32, stroke: Stroke) -> Shape {
-    let points = (0..=48).map(|i| at + Vec2::angled(-PI / 2.0 + TAU * part * i as f32 / 48.0) * radius).collect();
-    Shape::line(points, stroke)
-}
-
 impl Updates {
-    /// The round button. `true` when it was pressed.
-    pub fn button(&self, ui: &mut Ui, t: &Tokens, open: bool) -> bool {
-        let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::CONTROL), Sense::click());
-        let name = if self.job.is_some() {
-            label::UPDATING
-        } else if self.dot {
-            label::AVAILABLE
-        } else {
-            label::TITLE
-        };
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        let (at, radius, p) = (rect.center(), theme::ROUND / 2.0 - 0.5, ui.painter());
-        let lit = open || self.job.is_some();
-        p.circle(at, radius, if r.hovered() { t.hover } else { t.raised }, Stroke::new(1.0, if open || r.has_focus() { t.accent } else { t.border_control }));
-        p.text(at, Align2::CENTER_CENTER, icon::UPDATE, theme::icon_font(14.0), if lit { t.accent } else { t.text });
+    /// What the menu says beside "Updates": how far a build is, or that there is something new.
+    pub fn status(&self) -> Option<String> {
         if let Some(j) = &self.job {
-            p.add(arc(at, radius, j.progress.done.clamp(0.03, 1.0), Stroke::new(2.0, t.accent)));
-        } else if self.dot {
-            let d = at + vec2(1.0, -1.0) * radius * 0.7;
-            p.circle_filled(d, 4.5, t.surface);
-            p.circle_filled(d, 3.5, t.accent);
+            return Some(format!("{:.0}%", j.progress.done * 100.0));
         }
-        r.on_hover_text(RichText::new(name).font(theme::sans(theme::TEXT_SM))).clicked()
+        self.waiting().filter(|_| !self.switching()).map(|_| label::NEW.into())
     }
 
     /// Where it is, and whether it stays.
-    pub fn popover(&mut self, ctx: &egui::Context, area: Rect, t: &Tokens) -> (Rect, bool) {
+    pub fn popover(&mut self, ctx: &egui::Context, area: Rect, at: Pos2, t: &Tokens) -> (Rect, bool) {
         let width = (area.width() - 2.0 * S2).min(WIDTH);
-        let at = pos2(area.max.x - S2, area.min.y + theme::BAR + S1);
         let mut stay = true;
         // the time since the last check goes on
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        let shown = Area::new(Id::unique("updates")).order(Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(at).constrain_to(area).show(ctx, |ui| {
+        let shown = Area::new(Id::unique("updates")).order(Order::Foreground).fixed_pos(at).constrain_to(area.shrink(S1)).show(ctx, |ui| {
             popover(t).inner_margin(S4).show(ui, |ui| {
                 ui.set_width(width - 2.0 * S4);
-                let high = (area.max.y - at.y - 2.0 * S4 - S2).max(60.0);
+                let high = (area.height() - 2.0 * S4 - 2.0 * S2).max(60.0);
                 ui.set_max_height(high);
                 ScrollArea::vertical().max_height(high).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = S2;

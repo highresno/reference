@@ -90,7 +90,6 @@ pub struct Updates {
     checked: Option<Instant>,
     job: Option<Job>,
     notice: Option<Notice>,
-    dot: bool,
     card: Option<Card>,
     cover: Option<Cover>,
     history_open: bool,
@@ -128,7 +127,6 @@ impl Updates {
             checked: None,
             job: None,
             notice: None,
-            dot: false,
             card: None,
             cover: None,
             history_open: false,
@@ -187,7 +185,6 @@ impl Updates {
 
     fn failed(&mut self, title: &str, text: String, log: String, open: bool) {
         let text = if text.is_empty() { format!("You're still on {}.", self.on()) } else { text };
-        self.dot = true;
         if !open {
             self.card(Kind::New, title, text.clone());
         }
@@ -261,7 +258,6 @@ impl Updates {
                 if !fresh {
                     return;
                 }
-                self.dot = !open;
                 // one that crashed is still offered, but never put in by itself
                 if self.job.is_some() || flagged || channel == Channel::Stable {
                 } else if !(self.state.auto_update && self.state.selected == channel) {
@@ -286,7 +282,6 @@ impl Updates {
                     Some(Cover { title: "Crashed on launch", text: "Going back to the previous version".into(), bad: true, until: Instant::now() + Duration::from_millis(1800) });
                 let text = format!("The app went back to {} automatically. Change {} is flagged and the AI has been told.", short(&back_to), short(&commit));
                 self.notice = Some(Notice { title: "The new version crashed on launch".into(), text, log: String::new(), log_open: false, again: false, asking: false });
-                self.dot = true;
                 engine::report(self.home.clone(), format!("Crashed on launch: {}", short(&commit)), engine::crash_log());
             }
         }
@@ -396,9 +391,6 @@ impl App {
                 News::Restart => restart = true,
             }
         }
-        if open {
-            u.dot = false;
-        }
         let since = u.card.as_ref().map(|c| (c.since.elapsed(), c.kind == Kind::Countdown, matches!(c.kind, Kind::New | Kind::Info)));
         match since {
             Some((e, true, _)) if e >= COUNTDOWN => {
@@ -433,7 +425,6 @@ impl App {
     }
     pub fn show_updates(&mut self) {
         if let Some(u) = &mut self.updates {
-            u.dot = false;
             u.card = None;
             u.all_changes = false;
             u.ask();

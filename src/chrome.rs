@@ -32,6 +32,10 @@ mod label {
     pub const SWAP_KEYS: &str = "Swap";
     pub const OPEN_FOLDER: &str = "Open folder";
     pub const CLOSE_FOLDER: &str = "Close folder";
+    pub const OPACITY_SHORT: &str = "Opacity";
+    pub const END_SOLO: &str = "End solo";
+    pub const LIGHT_MODE: &str = "Light mode";
+    pub const DARK_MODE: &str = "Dark mode";
     pub const MORE: &str = "More";
     pub const BACK: &str = "Back";
     pub const COPYING: &str = "Copying";
@@ -57,7 +61,7 @@ enum Popup {
     Name { text: String, new: bool },
     Keys { waiting: Option<&'static str>, taken: Option<Taken> },
     Opacity { at: Pos2, new: bool },
-    Updates { new: bool },
+    Updates { at: Pos2, new: bool },
 }
 
 /// A key that was pressed for one command but belongs to another.
@@ -99,15 +103,15 @@ impl Chrome {
     pub fn ask_keys(&mut self) {
         self.popup = Some(Popup::Keys { waiting: None, taken: None });
     }
-    pub fn ask_updates(&mut self) {
-        self.popup = Some(Popup::Updates { new: true });
+    pub fn ask_updates(&mut self, at: Pos2) {
+        self.popup = Some(Popup::Updates { at, new: true });
     }
     pub fn updates_open(&self) -> bool {
         matches!(self.popup, Some(Popup::Updates { .. }))
     }
     /// It hangs under a button in the bar.
     fn hangs_in_bar(&self) -> bool {
-        matches!(self.popup, Some(Popup::Opacity { .. } | Popup::Updates { .. }))
+        matches!(self.popup, Some(Popup::Opacity { .. }))
     }
     pub fn ask_opacity(&mut self, at: Pos2) {
         self.popup = Some(Popup::Opacity { at, new: true });
@@ -154,19 +158,43 @@ fn icon_button(ui: &mut Ui, t: &Tokens, glyph: char, name: &str, key: &str, on: 
     r.on_hover_text(RichText::new(tip).font(theme::sans(theme::TEXT_SM)))
 }
 
+/// An icon button with its name on it, for the middle of the bar.
+fn tool_button(ui: &mut Ui, t: &Tokens, glyph: char, name: &str, on: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(tool_width(ui, name), theme::CONTROL), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+    let (fill, colour) = if on { (t.accent.gamma_multiply(0.18), t.accent) } else { (t.raised, t.text) };
+    let fill = if r.hovered() { t.hover } else { fill };
+    let edge = if r.has_focus() { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, if on { t.accent.gamma_multiply(0.5) } else { t.border }) };
+    ui.painter().rect(rect, theme::RADIUS, fill, edge, StrokeKind::Inside);
+    ui.painter().text(rect.left_center() + vec2(S2 + theme::ICON / 2.0, 0.0), Align2::CENTER_CENTER, glyph, theme::icon_font(theme::ICON), colour);
+    ui.painter().text(rect.left_center() + vec2(S2 + theme::ICON + 6.0, 0.0), Align2::LEFT_CENTER, name, theme::sans(theme::TEXT_MD), colour);
+    r
+}
+fn tool_width(ui: &Ui, name: &str) -> f32 {
+    let text = ui.painter().layout_no_wrap(name.into(), theme::sans(theme::TEXT_MD), Color32::WHITE);
+    (S2 + theme::ICON + 6.0 + text.size().x + S3).ceil()
+}
+/// What the board's name keeps in the bar before the names of the buttons go.
+const NAME_ROOM: f32 = 120.0;
+
 /// The one row in menus and lists: name left, key or detail right.
 pub fn row(ui: &mut Ui, t: &Tokens, text: &str, detail: &str, enabled: bool, marked: bool) -> Response {
+    row_with(ui, t, text, (detail, t.muted), enabled, marked)
+}
+
+/// A row whose detail has a colour of its own, for what the user should notice.
+fn row_with(ui: &mut Ui, t: &Tokens, text: &str, (detail, tint): (&str, Color32), enabled: bool, marked: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL), if enabled { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     if enabled && (r.hovered() || marked) {
         ui.painter().rect_filled(rect, theme::RADIUS, t.hover);
     }
     let colour = if enabled { t.text } else { t.muted.gamma_multiply(0.6) };
-    let right = ui.painter().layout_no_wrap(detail.into(), theme::mono(theme::TEXT_SM - 1.0), t.muted);
+    let right = ui.painter().layout_no_wrap(detail.into(), theme::mono(theme::TEXT_SM - 1.0), tint);
     let inner = rect.shrink2(vec2(S2, 0.0));
     let left = elide(ui.painter(), text, theme::sans(theme::TEXT_MD), colour, inner.width() - right.size().x - if detail.is_empty() { 0.0 } else { S3 });
     ui.painter().galley(pos2(inner.min.x, inner.center().y - left.size().y / 2.0), left, colour);
-    ui.painter().galley(pos2(inner.max.x - right.size().x, inner.center().y - right.size().y / 2.0), right, t.muted);
+    ui.painter().galley(pos2(inner.max.x - right.size().x, inner.center().y - right.size().y / 2.0), right, tint);
     r
 }
 
@@ -264,30 +292,44 @@ impl App {
             }
             right.add_space(S2);
             if !narrow {
-                if icon_button(&mut right, t, if t.dark { icon::SUN } else { icon::MOON }, "Light or dark", "", false).clicked() {
-                    run = Some(Action::Theme);
-                }
-                if self.updates.as_ref().is_some_and(|u| u.button(&mut right, t, self.chrome.updates_open())) {
-                    run = Some(Action::Updates);
-                }
                 if icon_button(&mut right, t, icon::PANEL, "Media panel", &self.keymap.label(Action::Panel), self.prefs.panel).clicked() {
                     run = Some(Action::Panel);
                 }
-                if icon_button(&mut right, t, icon::SEARCH, "Search", &self.keymap.label(Action::Search), false).clicked() {
-                    run = Some(Action::Search);
+            }
+            let mut room = right.available_rect_before_wrap();
+            if area.width() >= 200.0 {
+                let opacity = if self.prefs.opacity < 0.999 { format!("{} {:.0}%", label::OPACITY_SHORT, self.prefs.opacity * 100.0) } else { label::OPACITY_SHORT.into() };
+                let solo = self.keymap.label(Action::Solo);
+                let mut tools = vec![
+                    (Action::OnTop, icon::PIN, command(Action::OnTop).name.to_string(), String::new(), self.prefs.on_top),
+                    (Action::Opacity, icon::OPACITY, opacity, String::new(), self.prefs.opacity < 0.999),
+                ];
+                if self.solo.is_some() {
+                    tools.push((Action::Solo, icon::SOLO, label::END_SOLO.into(), solo, true));
                 }
-                let o = icon_button(&mut right, t, icon::OPACITY, label::OPACITY, "", self.prefs.opacity < 0.999);
-                if o.clicked() {
-                    self.chrome.popup = Some(Popup::Opacity { at: o.rect.left_bottom(), new: true });
+                let gaps = S1 * (tools.len() - 1) as f32;
+                let wide = tools.iter().map(|b| tool_width(ui, &b.2)).sum::<f32>() + gaps;
+                // in the middle of the window, with names as long as the board's own name has room too
+                let half = (rect.center().x - inner.min.x - NAME_ROOM).min(room.max.x - S2 - rect.center().x);
+                let named = wide / 2.0 <= half;
+                let width = if named { wide } else { theme::CONTROL * tools.len() as f32 + gaps };
+                let left = (rect.center().x - width / 2.0).min(room.max.x - S2 - width).max(inner.min.x);
+                let mut middle = ui.new_child(
+                    UiBuilder::new().max_rect(Rect::from_min_size(pos2(left, inner.min.y), vec2(width, inner.height()))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                middle.spacing_mut().item_spacing.x = S1;
+                for (action, glyph, name, key, on) in tools {
+                    let r = if named { tool_button(&mut middle, t, glyph, &name, on) } else { icon_button(&mut middle, t, glyph, &name, &key, on) };
+                    if r.clicked() {
+                        match action {
+                            Action::Opacity => self.chrome.popup = Some(Popup::Opacity { at: r.rect.left_bottom(), new: true }),
+                            Action::Solo => self.end_solo(),
+                            a => run = Some(a),
+                        }
+                    }
                 }
+                room.max.x = left;
             }
-            if area.width() >= 200.0 && icon_button(&mut right, t, icon::PIN, "Always on top", "", self.prefs.on_top).clicked() {
-                run = Some(Action::OnTop);
-            }
-            if self.solo.is_some() && icon_button(&mut right, t, icon::SOLO, "End solo", &self.keymap.label(Action::Solo), true).clicked() {
-                self.end_solo();
-            }
-            let room = right.available_rect_before_wrap();
             let name = self.doc.name();
             let state = if self.doc.path.is_none() && !self.doc.board.items().is_empty() {
                 label::NEVER_SAVED.to_string()
@@ -502,6 +544,8 @@ impl App {
 
     fn popups(&mut self, area: Rect, t: &'static Tokens) {
         let Some(mut popup) = self.chrome.popup.take() else { return };
+        // what is picked in the menu opens where the menu was
+        let menu = if let Popup::Menu { at, .. } = &popup { Some(*at) } else { None };
         let ctx = self.ctx.clone();
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut run: Option<Action> = None;
@@ -693,9 +737,9 @@ impl App {
                 }
                 (r, new)
             }
-            Popup::Updates { new } => {
+            Popup::Updates { at, new } => {
                 let Some(u) = &mut self.updates else { return };
-                let (r, stay) = u.popover(&ctx, area, t);
+                let (r, stay) = u.popover(&ctx, area, *at, t);
                 keep = stay;
                 (r, new)
             }
@@ -717,6 +761,9 @@ impl App {
         }
         if let Some(a) = run {
             self.run(a, area);
+            if let (Some(menu), Some(Popup::Updates { at, .. })) = (menu, &mut self.chrome.popup) {
+                *at = menu;
+            }
         }
     }
 
@@ -773,9 +820,13 @@ impl App {
                 let name = match a {
                     OpenFolder if self.doc.board.selected_folder().and_then(|f| self.doc.board.folder(f)).is_some_and(|f| f.closed) => label::OPEN_FOLDER,
                     OpenFolder => label::CLOSE_FOLDER,
+                    Theme if t.dark => label::LIGHT_MODE,
+                    Theme => label::DARK_MODE,
                     a => command(*a).name,
                 };
-                if row(ui, t, name, &self.keymap.label(*a), true, false).clicked() {
+                let news = self.updates.as_ref().filter(|_| *a == Updates).and_then(|u| u.status());
+                let detail = news.map_or_else(|| (self.keymap.label(*a), t.muted), |n| (n, t.accent));
+                if row_with(ui, t, name, (&detail.0, detail.1), true, false).clicked() {
                     picked = Some(*a);
                 }
             }

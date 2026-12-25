@@ -3,6 +3,7 @@
 | Concept | Shared component | Where |
 | --- | --- | --- |
 | Icon button | `icon_button` | src/chrome.rs |
+| Button with icon and name in the bar | `tool_button` | src/chrome.rs |
 | Row in a menu, list or search | `row` | src/chrome.rs |
 | Button in a dialog | `button` | src/chrome.rs |
 | Text field | `field` | src/chrome.rs |

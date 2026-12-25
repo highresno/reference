@@ -25,12 +25,9 @@ ICONS = [
     ("MINIMIZE", "MinusSign"),
     ("MAXIMIZE", "Square"),
     ("PANEL", "PanelRight"),
-    ("SEARCH", "Search01"),
     ("IMAGE", "Image02"),
     ("FILM", "Video01"),
     ("VECTOR", "PenTool03"),
-    ("SUN", "Sun03"),
-    ("MOON", "Moon02"),
     ("FILE", "File02"),
     ("OPACITY", "Blend"),
     ("SOLO", "Focus"),
@@ -38,7 +35,6 @@ ICONS = [
     ("DOWN", "ArrowDown01"),
     ("RIGHT", "ArrowRight01"),
     ("PLAY", "Play"),
-    ("UPDATE", "ArrowReloadHorizontal"),
     ("CHECK", "Tick02"),
 ]
 FIRST = 0xE000

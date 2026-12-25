@@ -82,8 +82,6 @@ pub const CONTROL: f32 = 28.0;
 pub const BAR: f32 = 36.0;
 pub const PANEL: f32 = 248.0;
 pub const RADIUS: f32 = 3.0;
-/// The round button.
-pub const ROUND: f32 = 26.0;
 pub const RADIUS_POPOVER: f32 = 6.0;
 pub const S1: f32 = 4.0;
 pub const S2: f32 = 8.0;
@@ -114,21 +112,17 @@ pub mod icon {
     pub const MINIMIZE: char = '\u{e002}';
     pub const MAXIMIZE: char = '\u{e003}';
     pub const PANEL: char = '\u{e004}';
-    pub const SEARCH: char = '\u{e005}';
-    pub const IMAGE: char = '\u{e006}';
-    pub const FILM: char = '\u{e007}';
-    pub const VECTOR: char = '\u{e008}';
-    pub const SUN: char = '\u{e009}';
-    pub const MOON: char = '\u{e00a}';
-    pub const FILE: char = '\u{e00b}';
-    pub const OPACITY: char = '\u{e00c}';
-    pub const SOLO: char = '\u{e00d}';
-    pub const FOLDER: char = '\u{e00e}';
-    pub const DOWN: char = '\u{e00f}';
-    pub const RIGHT: char = '\u{e010}';
-    pub const PLAY: char = '\u{e011}';
-    pub const UPDATE: char = '\u{e012}';
-    pub const CHECK: char = '\u{e013}';
+    pub const IMAGE: char = '\u{e005}';
+    pub const FILM: char = '\u{e006}';
+    pub const VECTOR: char = '\u{e007}';
+    pub const FILE: char = '\u{e008}';
+    pub const OPACITY: char = '\u{e009}';
+    pub const SOLO: char = '\u{e00a}';
+    pub const FOLDER: char = '\u{e00b}';
+    pub const DOWN: char = '\u{e00c}';
+    pub const RIGHT: char = '\u{e00d}';
+    pub const PLAY: char = '\u{e00e}';
+    pub const CHECK: char = '\u{e00f}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {
