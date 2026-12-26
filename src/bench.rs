@@ -79,6 +79,7 @@ impl App {
                 let n = self.doc.board.items().len();
                 b.say(format!("{} items on the board after {:.2} s", n, b.started.elapsed().as_secs_f32()));
                 b.expect(n > 0, "files were taken in");
+                b.expect(self.see.works(), "the window can be see-through");
                 b.next();
             }
             1 if idle && t > 0.2 => {
@@ -140,7 +141,7 @@ impl App {
             }
             // everything in one folder, in and out of it
             5 => {
-                if b.gaps.len() < 3 {
+                if self.doc.board.folders().is_empty() {
                     self.run(Action::SelectAll, area);
                     self.run(Action::Fold, area);
                     self.run(Action::FrameAll, area);
@@ -148,13 +149,13 @@ impl App {
                 if b.gaps.len() > 5 && !self.view.moving() {
                     match self.doc.board.selected_folder() {
                         Some(f) if self.doc.board.at() == 0 && t < 5.0 => self.go_in(area, f),
+                        None if self.doc.board.at() == 0 => self.run(Action::SelectAll, area),
                         _ if self.doc.board.at() != 0 => {
                             b.visits += 1;
                             if b.visits == 1 {
                                 b.picture(&self.ctx, "6-folder");
                             }
                             self.go_out(area, 0);
-                            self.run(Action::SelectAll, area);
                         }
                         _ => {}
                     }

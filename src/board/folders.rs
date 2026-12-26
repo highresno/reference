@@ -3,7 +3,7 @@
 //! folder itself lies. A `Lens` says where something inside is seen when the tile is looked into.
 
 use super::ties::Tie;
-use super::{Board, GAP, Item, ItemId, Items, in_rows, middle_height, union};
+use super::{Board, GAP, Item, ItemId, Items, in_rows, middle_height, pack, union};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -17,8 +17,9 @@ const PORT_PAD: f32 = 0.05;
 /// A photo in a pile is as large as fits in this. The border and the pile are measured in the same.
 pub const PHOTO: Vec2 = vec2(200.0, 154.0);
 pub const BORDER: f32 = 5.0;
-/// How the photos lie, the first in front.
-pub const TURNED: [f32; PILE] = [0.0, 4.0, -6.0];
+/// How the photos lie, the first in front: beside it by so many of the pile's middle width, up by so many of its
+/// height, and turned. They fan out to both sides, so that something is seen of each.
+const FAN: [(f32, f32, f32); PILE] = [(0.0, 0.0, 0.0), (0.36, -0.05, 6.0), (-0.36, -0.05, -6.0), (0.66, -0.11, 12.0), (-0.66, -0.11, -12.0)];
 /// The tile once had room for a name, and was always of this shape.
 const NAMED: Vec2 = vec2(250.0, 220.0);
 /// Where the pile was in that.
@@ -26,7 +27,7 @@ const NAMED_PILE: Vec2 = vec2(125.0, 88.0);
 /// Deeper than this is a damaged file.
 const DEEPEST: usize = 32;
 /// Pictures in a pile.
-pub const PILE: usize = 3;
+const PILE: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub struct Folder {
@@ -55,6 +56,11 @@ impl Folder {
     fn set_tile(&mut self, r: Rect) {
         (self.x, self.y) = (r.center().x, r.center().y);
         (self.w, self.h) = (r.width(), r.height());
+    }
+    /// The place and size of its stand-in. A tile is never turned, and keeps its shape.
+    fn take(&mut self, n: &Item) {
+        let k = (n.sx * n.sy).abs().sqrt();
+        self.set_tile(Rect::from_center_size(n.centre(), vec2(n.w, n.h) * k));
     }
 }
 
@@ -120,8 +126,7 @@ pub(super) struct Layout {
     /// Everything in a folder, however deep.
     members: HashMap<FolderId, HashSet<ItemId>>,
     piles: HashMap<FolderId, Vec<ItemId>>,
-    /// How large the piles are, in the measure of `PHOTO`.
-    boxes: HashMap<FolderId, Vec2>,
+    fans: HashMap<FolderId, Fan>,
 }
 
 /// Something is being moved.
@@ -218,20 +223,36 @@ pub(super) fn piles_with_names(folders: &[Folder]) -> Vec<(FolderId, Pos2, f32)>
     folders.iter().filter(|f| f.h > 0.0 && (f.w / f.h - NAMED.x / NAMED.y).abs() < 1e-5).map(|f| (f.id, f.tile().min + NAMED_PILE * (f.h / NAMED.y), f.h / NAMED.y)).collect()
 }
 
-/// How large a pile of these is, with the borders and turned as they lie.
-fn box_of<'a>(photos: impl Iterator<Item = &'a Item>) -> Vec2 {
-    let mut half = Vec2::splat(1.0);
-    for (i, turned) in photos.zip(TURNED) {
-        let h = i.half() * photo_scale(i) + Vec2::splat(BORDER);
-        let (sin, cos) = turned.to_radians().sin_cos();
-        half = half.max(vec2(h.x * cos.abs() + h.y * sin.abs(), h.x * sin.abs() + h.y * cos.abs()));
-    }
-    half * 2.0
+/// How the photos of a pile lie, in the measure of `PHOTO`.
+#[derive(Clone, Default)]
+pub struct Fan {
+    pub size: Vec2,
+    /// Of each photo: its middle from the middle of the pile, what makes the item as large as the photo, and how it is turned.
+    pub photos: Vec<(Vec2, f32, f32)>,
 }
-/// What makes an item a photo in a pile.
-pub fn photo_scale(i: &Item) -> f32 {
-    let half = i.half().max(Vec2::splat(1e-3));
-    (PHOTO.x / 2.0 / half.x).min(PHOTO.y / 2.0 / half.y)
+impl Fan {
+    fn new(photos: &[&Item]) -> Self {
+        let scale = |i: &Item| {
+            let half = i.half().max(Vec2::splat(1e-3));
+            (PHOTO.x / 2.0 / half.x).min(PHOTO.y / 2.0 / half.y)
+        };
+        let middle = photos.iter().map(|i| i.half() * scale(i) * 2.0).fold(Vec2::ZERO, |a, b| a + b) / photos.len().max(1) as f32;
+        let mut out = vec![];
+        let mut all: Option<Rect> = None;
+        for (i, (x, y, turned)) in photos.iter().zip(FAN) {
+            let at = middle * vec2(x, y);
+            let h = i.half() * scale(i) + Vec2::splat(BORDER);
+            let (sin, cos) = turned.to_radians().sin_cos();
+            let r = Rect::from_center_size(at.to_pos2(), 2.0 * vec2(h.x * cos.abs() + h.y * sin.abs(), h.x * sin.abs() + h.y * cos.abs()));
+            all = Some(all.map_or(r, |a| a.union(r)));
+            out.push((at, scale(i), turned));
+        }
+        let all = all.unwrap_or(Rect::from_center_size(Pos2::ZERO, PHOTO));
+        for p in &mut out {
+            p.0 -= all.center().to_vec2();
+        }
+        Self { size: all.size(), photos: out }
+    }
 }
 
 fn free_name(folders: &[Folder]) -> String {
@@ -281,14 +302,15 @@ impl Board {
         }
         for f in self.folders.iter() {
             let pile = self.pile_of(&l, f.id);
-            l.boxes.insert(f.id, box_of(pile.iter().map(|i| &*self.items[l.index[i]])));
+            l.fans.insert(f.id, Fan::new(&pile.iter().map(|i| &*self.items[l.index[i]]).collect::<Vec<_>>()));
             l.piles.insert(f.id, pile);
         }
-        // a tile is as wide as its pile; not while something is moved in it, or the board around would move too
-        let wide = |f: &Folder| f.h * l.boxes[&f.id].x / l.boxes[&f.id].y;
-        if self.hold.as_ref().is_none_or(|h| h.contents.is_none()) && self.folders.iter().any(|f| (f.w - wide(f)).abs() > f.h * 1e-4) {
+        // a tile has the shape of its pile and takes as much room as before; not while something is moved in it, or the
+        // board around would move too
+        let shape = |f: &Folder| l.fans[&f.id].size * (f.w * f.h / l.fans[&f.id].size.x / l.fans[&f.id].size.y).sqrt();
+        if self.hold.as_ref().is_none_or(|h| h.contents.is_none()) && self.folders.iter().any(|f| (f.w - shape(f).x).abs() > f.h * 1e-4) {
             for f in Arc::make_mut(&mut self.folders) {
-                f.w = wide(f);
+                (f.w, f.h) = shape(f).into();
             }
         }
         for i in self.items.iter() {
@@ -358,14 +380,13 @@ impl Board {
     pub fn pile(&self, id: FolderId) -> &[ItemId] {
         self.layout.piles.get(&id).map_or(&[], Vec::as_slice)
     }
-    /// How large the pile is, in the measure of `PHOTO`.
-    pub fn pile_box(&self, id: FolderId) -> Vec2 {
-        self.layout.boxes.get(&id).copied().unwrap_or(PHOTO)
+    pub fn fan(&self, id: FolderId) -> Fan {
+        self.layout.fans.get(&id).cloned().unwrap_or(Fan { size: PHOTO, photos: vec![] })
     }
     /// Tiles with the corner here and this high. Not a step for undo.
     pub(super) fn place(&mut self, tiles: &[Placed]) {
         for (id, min, height) in tiles {
-            let size = self.pile_box(*id);
+            let size = self.fan(*id).size;
             if let Some(f) = Arc::make_mut(&mut self.folders).iter_mut().find(|f| f.id == *id) {
                 f.set_tile(Rect::from_min_size(*min, size * (height / size.y)));
             }
@@ -377,7 +398,7 @@ impl Board {
         let tiles: Vec<Placed> = piles
             .iter()
             .map(|(id, middle, unit)| {
-                let size = self.pile_box(*id) * *unit;
+                let size = self.fan(*id).size * *unit;
                 (*id, *middle - size / 2.0, size.y)
             })
             .collect();
@@ -512,7 +533,13 @@ impl Board {
             folders.push(folder);
             move_to(items, folders, &units, id);
         });
-        self.place(&[(id, first, height)]);
+        // a fan is wider than a photo: a little lower where another thing is in the way
+        for part in [1.0, 0.85, 0.7] {
+            self.place(&[(id, first, height * part)]);
+            if self.folder(id).is_some_and(|f| !others.iter().any(|o| o.intersects(f.tile().shrink(0.5)))) {
+                break;
+            }
+        }
         if began {
             self.commit();
         }
@@ -544,8 +571,9 @@ impl Board {
         });
     }
 
-    /// Move things to another canvas, as large as they are, to a place where they cover nothing. Out of a folder that is
-    /// beside its tile, into one it is after what is there, unless it is said where. The place, if they moved.
+    /// Move things to another canvas, to a place where they cover nothing. Out of a folder they stay as large as they
+    /// are and lie beside its tile, unless it is said where. Into one they take the size of what is there and close
+    /// ranks with it. The place, if they moved.
     pub fn send(&mut self, units: &[Unit], to: FolderId, near: Option<Pos2>) -> Option<Rect> {
         let mut things: Vec<Item> = units.iter().filter_map(|u| self.stand_in(*u)).collect();
         let all = union(things.iter().map(|i| i.bounds()))?;
@@ -555,6 +583,12 @@ impl Board {
         };
         if from == to {
             return None;
+        }
+        if near.is_none() && to != 0 && (from == 0 || path(&self.folders, to).contains(&from)) {
+            self.close_ranks(to, &mut things, true);
+            let spot = union(things.iter().map(|i| i.bounds()));
+            self.carry(units, to, &things.into_iter().map(|i| (i.id, i)).collect());
+            return spot;
         }
         // a folder that will be empty makes room
         let leaves = |f: FolderId| f == from && self.on(f).iter().all(|u| units.contains(u));
@@ -572,6 +606,19 @@ impl Board {
             move_to(items, folders, units, to);
         });
         Some(spot)
+    }
+    /// Give new things a place around what lies on a canvas, and with `fit` the size of the pictures there.
+    fn close_ranks(&self, canvas: FolderId, things: &mut [Item], fit: bool) {
+        let there: Vec<Rect> = self.on(canvas).iter().filter_map(|u| self.place_of(*u)).collect();
+        let pictures: Vec<Rect> = self.items.iter().filter(|i| i.group == canvas && i.media().is_some()).map(|i| i.bounds()).collect();
+        for i in things.iter_mut().filter(|i| fit && (i.media().is_some() || self.folder(i.id).is_some())) {
+            let k = pack::as_large_as(&pictures, i.bounds().size());
+            (i.sx, i.sy) = (i.sx * k, i.sy * k);
+        }
+        let sizes: Vec<Vec2> = things.iter().map(|i| i.bounds().size()).collect();
+        for (i, c) in things.iter_mut().zip(pack::pack(&there, &sizes)) {
+            i.set_centre(c);
+        }
     }
     /// Move things to another canvas, to exactly these places.
     pub fn carry(&mut self, units: &[Unit], to: FolderId, places: &HashMap<u64, Item>) {
@@ -635,22 +682,24 @@ impl Board {
     pub fn selected_folders(&self) -> Vec<Folder> {
         self.folders_of(&self.selected_units())
     }
-    /// Lay new things, that all lie free, on a canvas around `at`. With `spot` they look for room of their own.
-    pub fn land(&self, canvas: FolderId, spot: bool, at: Option<Pos2>, items: &mut [Item], folders: &mut [Folder]) {
-        let free =
-            |items: &[Item], folders: &[Folder]| union(items.iter().filter(|i| i.group == 0).map(Item::bounds).chain(folders.iter().filter(|f| f.parent == 0).map(Folder::tile)));
-        let Some(all) = free(items, folders) else { return };
-        let mut by = at.map_or(Vec2::ZERO, |at| at - all.center());
-        if spot && let Some(c) = self.contents(canvas) {
-            let others: Vec<Rect> = self.on(canvas).iter().filter_map(|u| self.place_of(*u)).collect();
-            by = free_spot(&others, all.size(), pos2(c.min.x + all.width() / 2.0, c.max.y + GAP + all.height() / 2.0)).min - all.min;
+    /// Lay new things, that all lie free, on a canvas: on the board around `at`, in a folder close around what is there.
+    /// With `fit` they are as large as the pictures there.
+    pub fn land(&self, canvas: FolderId, fit: bool, at: Option<Pos2>, items: &mut [Item], folders: &mut [Folder]) {
+        let mut things: Vec<Item> = items.iter().filter(|i| i.group == 0).cloned().chain(folders.iter().filter(|f| f.parent == 0).map(stand_in)).collect();
+        let Some(all) = union(things.iter().map(|i| i.bounds())) else { return };
+        if canvas != 0 {
+            self.close_ranks(canvas, &mut things, fit);
+        } else if let Some(at) = at {
+            for i in &mut things {
+                i.set_centre(i.centre() + (at - all.center()));
+            }
         }
+        let things: HashMap<u64, Item> = things.into_iter().map(|i| (i.id, i)).collect();
         for i in items.iter_mut().filter(|i| i.group == 0) {
-            i.set_centre(i.centre() + by);
-            i.group = canvas;
+            *i = Item { group: canvas, ..things[&i.id].clone() };
         }
         for f in folders.iter_mut().filter(|f| f.parent == 0) {
-            f.set_tile(f.tile().translate(by));
+            f.take(&things[&f.id]);
             f.parent = canvas;
         }
     }
@@ -692,9 +741,7 @@ fn put(items: &mut [Arc<Item>], folders: &mut [Folder], new: &HashMap<u64, Item>
     }
     for f in folders {
         if let Some(n) = new.get(&f.id) {
-            // a tile is never turned, and keeps its shape
-            let k = (n.sx * n.sy).abs().sqrt();
-            f.set_tile(Rect::from_center_size(n.centre(), vec2(n.w, n.h) * k));
+            f.take(n);
         }
     }
 }
@@ -766,13 +813,13 @@ mod tests {
         let shape = |b: &Board| tile(b, id).width() / tile(b, id).height();
         let first = b.get(1).unwrap().bounds();
         assert!((tile(&b, id).min - first.min).length() < 0.01 && (tile(&b, id).height() - first.height()).abs() < 0.01, "in the place of the first");
-        let (was, tall) = (shape(&b), tile(&b, id).height());
+        let (was, room) = (shape(&b), tile(&b, id).area());
         for n in [1, 2] {
             let mut i = b.get(n).unwrap().clone();
             i.sx /= 4.0;
             b.put(&[(n, i)].into());
         }
-        assert!(shape(&b) < was * 0.6 && (tile(&b, id).height() - tall).abs() < 0.01, "tall photos, narrow tile");
+        assert!(shape(&b) < was * 0.6 && (tile(&b, id).area() / room - 1.0).abs() < 0.01, "tall photos, narrow tile");
         // saved when a tile had room for a name: the pile stays, the tile closes in
         let mut old = b.folder(id).unwrap().clone();
         (old.x, old.y, old.w, old.h) = (500.0, 440.0, 1000.0, 880.0);
@@ -780,7 +827,7 @@ mod tests {
         let b = Board::load(items, vec![old]);
         assert!((tile(&b, id).center() - pos2(500.0, 352.0)).length() < 0.01);
         assert!(
-            (tile(&b, id).size() - b.pile_box(id) * 4.0).length() < 0.01
+            (tile(&b, id).size() - b.fan(id).size * 4.0).length() < 0.01
                 && (shape(&b) - shape(&Board::load(b.items().iter().map(|i| (**i).clone()).collect(), b.folders().to_vec()))).abs() < 1e-4
         );
     }

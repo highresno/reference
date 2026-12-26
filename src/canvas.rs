@@ -76,6 +76,8 @@ pub struct Canvas {
     pub guides: Vec<(Axis, f32)>,
     pub label: Option<String>,
     pub hover: Option<Unit>,
+    /// Something came to the canvas we are on and may lie out of view.
+    pub show_all: bool,
     /// The canvases around the folder we are in, where their names are on the screen.
     pub path: Vec<(FolderId, Rect)>,
     /// Letting go now puts what is moved in this folder, or out on the board with 0.
@@ -112,6 +114,9 @@ impl App {
         let time = self.time();
         if std::mem::take(&mut self.view.by_hand) {
             self.canvas.fitted = None;
+        }
+        if std::mem::take(&mut self.canvas.show_all) {
+            self.fit_to(area, Fitted::Everything);
         }
         let window = (area, self.panel_takes(area));
         if area.width() > 10.0

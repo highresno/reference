@@ -26,7 +26,7 @@ pub struct Imported {
     /// Items copied from another board, with their places.
     pub items: Vec<Item>,
     pub groups: Vec<Folder>,
-    /// The canvas it goes to, and whether it finds its own place there: it was dropped on a folder.
+    /// The canvas it goes to, and whether it was dropped on the folder that has it.
     pub into: (FolderId, bool),
     /// Where on the board, and which job this was.
     pub at: egui::Pos2,

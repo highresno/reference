@@ -113,13 +113,16 @@ impl App {
                 items[0].set_centre(c);
             }
         }
-        if !found.items.is_empty() {
-            let copied = self.at_place(found.items, found.groups, found.at);
-            items.extend(copied.0);
-            folders = copied.1;
+        let copied = !found.items.is_empty();
+        if copied {
+            let came = self.at_place(found.items, found.groups, found.at);
+            items.extend(came.0);
+            folders = came.1;
         }
         if !items.is_empty() {
-            self.land(found.into, &mut items, &mut folders);
+            // copied from here and pasted here they keep their size
+            let fit = found.into.1 || folders.is_empty() && !copied;
+            self.land((found.into.0, fit), &mut items, &mut folders);
             self.doc.board.arrive(items, folders);
             self.seen_from_here();
             if first {
@@ -147,16 +150,18 @@ impl App {
     fn landing(&self, at: Pos2) -> (FolderId, bool) {
         self.doc.board.folder_at(at).map_or((self.doc.board.at(), false), |f| (f, true))
     }
-    fn land(&self, (canvas, spot): (FolderId, bool), items: &mut [Item], folders: &mut [Folder]) {
+    fn land(&self, (canvas, fit): (FolderId, bool), items: &mut [Item], folders: &mut [Folder]) {
         // the folder can be gone by now
         let there = canvas == 0 || self.doc.board.folder(canvas).is_some();
-        self.doc.board.land(if there { canvas } else { 0 }, spot || !there, None, items, folders);
+        self.doc.board.land(if there { canvas } else { 0 }, fit, None, items, folders);
     }
     /// What came to another canvas is not selected: it would be moved or deleted unseen.
     fn seen_from_here(&mut self) {
         let board = &mut self.doc.board;
         let units = board.selected_units();
         board.selection = board.ids_of(&units);
+        // in a folder new things find a place of their own, which can be anywhere
+        self.canvas.show_all = !units.is_empty() && self.doc.board.at() != 0;
     }
 
     /// As large on screen as any other, however far out the view is.
