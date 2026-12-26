@@ -10,6 +10,7 @@ use crate::folderview::Inside;
 use crate::gpu::Gpu;
 use crate::import::{Imported, Progress};
 use crate::keymap::{Action, Keymap};
+use crate::palette::HELD_AT;
 use crate::panel::Panel;
 use crate::platform::{self, Desktop, DropEvent, Incoming};
 use crate::prefs::Prefs;
@@ -207,6 +208,11 @@ impl App {
         Some(t)
     }
     pub fn settle_gesture(&mut self, keep: bool) {
+        match std::mem::take(&mut self.canvas.gesture) {
+            Gesture::Pick(d) => self.end_dropper(&d),
+            Gesture::Carry { colours, at } if keep => self.place_palette(colours, HELD_AT, at),
+            _ => {}
+        }
         let to = self.canvas.drop_to.take();
         if keep {
             if let Some(to) = to {
@@ -309,6 +315,11 @@ impl App {
         // saving does not interrupt writing
         if self.canvas.note.is_some() && a != Save {
             self.finish_note();
+        }
+        // the same key again puts the dropper away
+        if a == PickColors && matches!(self.canvas.gesture, Gesture::Pick(_)) {
+            self.settle_gesture(false);
+            return;
         }
         if !matches!(self.canvas.gesture, Gesture::None) && !(a == Crop && matches!(self.canvas.gesture, Gesture::Crop { .. })) {
             self.settle_gesture(true);
@@ -455,6 +466,8 @@ impl App {
                 self.doc.board.add(vec![n], vec![]);
                 self.canvas.edit_note(id, String::new());
             }
+            PickColors => self.start_dropper(),
+            RemoveColor => self.remove_colour(),
             Rename => {
                 if let Some(f) = self.doc.board.selected_folder() {
                     self.ask_folder_name(f);
@@ -629,6 +642,7 @@ impl App {
     pub fn link_of(&self, item: &Item) -> Option<String> {
         let link = match &item.content {
             crate::board::Content::Note(t) => t.split_whitespace().find(|w| w.starts_with("http")).map(str::to_string),
+            crate::board::Content::Palette(_) => None,
             crate::board::Content::Media(_) => self.doc.media(item)?.url.clone(),
         };
         link.filter(|l| l.starts_with("https://") || l.starts_with("http://"))
@@ -693,7 +707,9 @@ impl App {
                     let modal = t.modal;
                     self.settle_gesture(!modal);
                 }
-                Gesture::None | Gesture::Crop { .. } => {}
+                Gesture::Pick(_) => self.settle_gesture(false),
+                // a new palette waits on the pointer
+                Gesture::None | Gesture::Crop { .. } | Gesture::Carry { .. } => {}
                 _ => self.canvas.gesture = Gesture::None,
             }
         }

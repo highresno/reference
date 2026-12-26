@@ -50,6 +50,7 @@ impl App {
         }
         self.draw_overlay(&painter, area, over, cropping, t);
         self.draw_edge(&painter, area, t);
+        self.draw_dropper(&painter, area, t);
     }
 
     /// The board is exactly as large as what lies on it, and shrinks when something is removed.

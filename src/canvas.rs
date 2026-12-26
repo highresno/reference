@@ -7,8 +7,10 @@
 use crate::app::App;
 use crate::board::{Content, FolderId, Item, ItemId, Unit, rotate};
 use crate::camera::Pull;
+use crate::dropper::Dropper;
 use crate::handles::{Grip, Handles};
 use crate::keymap::{Action, of_number_pad};
+use crate::palette::{HELD_AT, Rgb};
 use crate::platform;
 use crate::transform::{Axis, Held, Kind, Transform, set_crop};
 use egui::{CursorIcon, Key, PointerButton, Pos2, Rect, Sense, Vec2, ViewportCommand, pos2, vec2};
@@ -16,7 +18,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 const REACH: f32 = 8.0;
-const DRAG_START: f32 = 4.0;
+pub const DRAG_START: f32 = 4.0;
 const SCRUB: f32 = 22.0;
 const WINDOW_EDGE: f32 = 5.0;
 
@@ -50,6 +52,18 @@ pub enum Gesture {
     Scrub {
         hash: String,
         was_playing: bool,
+    },
+    /// The dropper is on.
+    Pick(Box<Dropper>),
+    /// A new palette hangs on the pointer, here on the board, until the next click.
+    Carry {
+        colours: Vec<Rgb>,
+        at: Pos2,
+    },
+    /// One colour is dragged out of its palette.
+    Colour {
+        from: ItemId,
+        index: usize,
     },
     /// Right button: a click is the menu, a drag moves the window.
     Right {
@@ -89,6 +103,11 @@ pub struct Canvas {
     /// The board's edge as drawn, on its way to where it belongs.
     pub edge: Option<Rect>,
     pub drawn: usize,
+    /// The colour that was just copied, and until when that is shown.
+    pub copied: Option<(ItemId, usize, f64)>,
+    pub pointed_colour: Option<(ItemId, usize)>,
+    /// The colour the menu was opened on.
+    pub menu_colour: Option<(ItemId, usize)>,
 }
 
 impl Canvas {
@@ -138,6 +157,7 @@ impl App {
         self.wheel(area, over);
         self.mouse(area, over);
         self.watch_inside(area);
+        self.watch_colours(area, over);
         self.draw(ui, area, over);
         self.note_editor(area);
     }
@@ -245,6 +265,10 @@ impl App {
                 self.settle_gesture(false);
                 true
             }
+            Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } if matches!(key, Key::Escape | Key::X | Key::Delete) => {
+                self.settle_gesture(false);
+                true
+            }
             Gesture::Box { before, .. } if key == Key::Escape => {
                 self.doc.board.selection = std::mem::take(before);
                 self.canvas.gesture = Gesture::None;
@@ -305,7 +329,7 @@ impl App {
     fn mouse(&mut self, area: Rect, over: bool) {
         // a pen, or a click during a slow frame, can go down and up between two frames
         let both = self.ctx.input(|i| [PointerButton::Primary, PointerButton::Secondary].into_iter().any(|b| i.pointer.button_pressed(b) && i.pointer.button_released(b)));
-        if both && matches!(self.canvas.gesture, Gesture::None) {
+        if both && matches!(self.canvas.gesture, Gesture::None | Gesture::Pick(_)) {
             self.mouse_step(area, over, true, false);
             self.mouse_step(area, over, false, true);
         } else {
@@ -327,7 +351,7 @@ impl App {
         self.canvas.pointer = pos.or(self.canvas.pointer);
         let mut known = if matches!(self.canvas.gesture, Gesture::None) { pos } else { self.canvas.pointer };
         // a fast hand moves on before the frame is drawn: what it grabs is where the button went down
-        if (left || right || middle) && matches!(self.canvas.gesture, Gesture::None | Gesture::Crop { .. }) {
+        if (left || right || middle) && matches!(self.canvas.gesture, Gesture::None | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. }) {
             known = self.pressed_at().or(known);
             self.ctx.request_repaint();
         }
@@ -339,11 +363,12 @@ impl App {
         self.canvas.hover = if over { self.under(area, p) } else { None };
 
         // panning works in the middle of everything
-        if over && middle && !matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. }) {
+        let in_hand = matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. });
+        if over && middle && !in_hand {
             self.canvas.gesture = if held.ctrl { Gesture::ZoomDrag { at: p, y: p.y - p.x, zoom: self.view.now.zoom } } else { Gesture::Pan };
             return;
         }
-        if self.ctx.input(|i| i.pointer.middle_down()) && matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. }) {
+        if self.ctx.input(|i| i.pointer.middle_down()) && in_hand {
             self.view.pan(delta);
         }
 
@@ -421,6 +446,42 @@ impl App {
                 }
             }
             Gesture::Crop { id, grab } => self.crop_mouse(area, id, grab, p, over, left, left_up),
+            Gesture::Pick(d) => {
+                if right && over {
+                    self.end_dropper(&d);
+                    return;
+                }
+                let up = left_up || !left && ups && !self.ctx.input(|i| i.pointer.primary_down());
+                self.dropper_mouse(area, d, p, over, held.shift, left, up);
+            }
+            Gesture::Carry { colours, .. } => {
+                if right && over {
+                    self.canvas.drop_to = None;
+                    return;
+                }
+                if left && over {
+                    self.place_palette(colours, HELD_AT, world);
+                } else {
+                    self.ctx.set_cursor_icon(CursorIcon::Grabbing);
+                    self.aim_palette(p, world);
+                    self.canvas.gesture = Gesture::Carry { colours, at: world };
+                }
+            }
+            Gesture::Colour { from, index } => {
+                self.ctx.set_cursor_icon(CursorIcon::Grabbing);
+                if right {
+                    self.canvas.drop_to = None;
+                    return;
+                }
+                if left_up || !down {
+                    if over || self.canvas.drop_to.is_some() {
+                        self.move_colour(from, index, world);
+                    }
+                } else {
+                    self.aim_palette(p, world);
+                    self.canvas.gesture = Gesture::Colour { from, index };
+                }
+            }
             Gesture::Scrub { hash, was_playing } => {
                 self.scrub_to(area, &hash, p);
                 if left_up || !down {
@@ -445,6 +506,10 @@ impl App {
             }
             Gesture::Press { at, item, grip, add } => {
                 if left_up || !down {
+                    if let Some(c) = self.colour_under(area, at).filter(|_| !add) {
+                        self.copy_colour(c);
+                        return;
+                    }
                     // a click on a point of the frame leaves the selection as it is
                     let on_frame = matches!(grip, Some(Grip::Scale(_))) && item.is_none_or(|u| self.is_picked(u));
                     if !on_frame && (item.is_some() || !add) {
@@ -462,6 +527,8 @@ impl App {
                         if let Some(t) = Transform::new(kind, false, items, self.doc.board.selection_bounds(), from, Some((frame, g))) {
                             self.canvas.gesture = Gesture::Transform(t);
                         }
+                    } else if let Some((from, index)) = self.takes_colour(area, at).filter(|_| !add) {
+                        self.canvas.gesture = Gesture::Colour { from, index };
                     } else if let Some(unit) = item {
                         // Ctrl held for snapping does not pick up what was selected before
                         if !self.is_picked(unit) {
@@ -491,6 +558,7 @@ impl App {
                         } else if self.canvas.hover.is_none() {
                             self.doc.board.selection.clear();
                         }
+                        self.canvas.menu_colour = self.colour_under(area, p);
                         self.chrome.open_menu(p);
                     }
                 } else if down {
@@ -620,7 +688,7 @@ impl App {
     pub fn on_screen(&self, area: Rect, frame: Handles) -> Handles {
         Handles { middle: self.view.to_screen(area, frame.middle), half: frame.half * self.view.now.zoom, ..frame }
     }
-    fn grip(&self, area: Rect, p: Pos2) -> Option<Grip> {
+    pub fn grip(&self, area: Rect, p: Pos2) -> Option<Grip> {
         self.on_screen(area, self.selection_frame()?).grip(p, self.selection_turns())
     }
 

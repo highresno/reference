@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+const PALETTE: [crate::palette::Rgb; 3] = [[230, 57, 70], [241, 250, 238], [29, 53, 87]];
+
 pub struct Bench {
     out: PathBuf,
     step: usize,
@@ -178,7 +180,10 @@ impl App {
                 b.expect(self.doc.board.bounds() == before, "delete and undo");
                 self.doc.board.select(None, false);
                 self.clipboard_check(&mut b);
-                // stays for the saved board
+                // these stay for the saved board
+                let beside = self.doc.board.bounds().unwrap_or(area).right_top() + egui::vec2(40.0, 40.0);
+                self.place_palette(PALETTE.to_vec(), crate::palette::HELD_AT, beside);
+                b.expect(self.palettes() == [PALETTE], "a palette on the board");
                 self.doc.board.selection = self.doc.board.items().iter().take(3).map(|i| i.id).collect();
                 self.run(Action::Fold, area);
                 let one = self.doc.board.selected_folder();
@@ -216,6 +221,7 @@ impl App {
                 b.asked /= 1000;
                 b.expect(self.doc.board.items().len() == n, "the saved board opens with everything on it");
                 b.expect(self.doc.board.folders().len() == 1, "and with its folder");
+                b.expect(self.palettes() == [PALETTE], "and with its palette");
                 b.say(format!("opened and drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
                 self.run(Action::Theme, area);
                 self.chrome.open_menu(area.center());
@@ -245,6 +251,9 @@ impl App {
         self.bench = Some(b);
     }
 
+    fn palettes(&self) -> Vec<&[crate::palette::Rgb]> {
+        self.doc.board.items().iter().filter_map(|i| i.colours()).collect()
+    }
     fn on_exit_now(&mut self) {
         eframe::App::on_exit(self);
     }

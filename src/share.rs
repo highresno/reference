@@ -147,7 +147,7 @@ impl App {
     fn landing(&self, at: Pos2) -> (FolderId, bool) {
         self.doc.board.folder_at(at).map_or((self.doc.board.at(), false), |f| (f, true))
     }
-    fn land(&self, (canvas, spot): (FolderId, bool), items: &mut [Item], folders: &mut [Folder]) {
+    pub fn land(&self, (canvas, spot): (FolderId, bool), items: &mut [Item], folders: &mut [Folder]) {
         // the folder can be gone by now
         let there = canvas == 0 || self.doc.board.folder(canvas).is_some();
         self.doc.board.land(if there { canvas } else { 0 }, spot || !there, None, items, folders);
