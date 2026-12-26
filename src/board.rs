@@ -14,7 +14,7 @@ const HISTORY_LIMIT: usize = 300;
 
 mod folders;
 mod ties;
-pub use folders::{Folder, FolderId, Folders, Lens, PILE, TILE, Unit};
+pub use folders::{BORDER, Folder, FolderId, Folders, Lens, TURNED, Unit, photo_scale};
 
 pub type ItemId = u64;
 
@@ -175,11 +175,14 @@ impl Board {
     }
     pub fn load(mut items: Vec<Item>, mut folders: Vec<Folder>) -> Self {
         folders::groups_of_old(&mut items, &folders);
-        folders::tiles_of_old(&items, &mut folders);
+        let named = folders::piles_with_names(&folders);
+        let old = folders::tiles_of_old(&items, &mut folders);
         let next_id = items.iter().map(|i| i.id.max(i.group).max(i.tie)).chain(folders.iter().map(|f| f.id.max(f.tie))).max().unwrap_or(0) + 1;
         let mut b = Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), folders: Arc::new(folders), next_id, ..Default::default() };
         folders::tidy(&mut b.items, &mut b.folders);
         b.refresh();
+        b.place(&old);
+        b.close_in(&named);
         b
     }
     pub fn items(&self) -> &[Arc<Item>] {

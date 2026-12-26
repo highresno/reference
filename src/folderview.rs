@@ -2,7 +2,7 @@
 //! The switch from one canvas to the other happens where both show the same picture.
 
 use crate::app::App;
-use crate::board::{Content, Folder, FolderId, Item, Lens, TILE, Unit, rotate};
+use crate::board::{BORDER, Content, Folder, FolderId, Item, Lens, TURNED, Unit, photo_scale, rotate};
 use crate::camera::Camera;
 use crate::canvas::{Fitted, Gesture};
 use crate::theme::{self, S1, S2, Tokens, icon};
@@ -24,12 +24,6 @@ const AROUND_TIME: f32 = 0.26;
 /// The window's edge takes what is held here out of the folder after a moment.
 const EDGE: f32 = 28.0;
 const EDGE_TIME: f64 = 0.45;
-
-// the pile, in parts of a tile
-const PHOTOS: Rect = Rect { min: pos2(20.0, 6.0), max: pos2(230.0, 170.0) };
-const BORDER: f32 = 5.0;
-const TURNED: [f32; crate::board::PILE] = [0.0, 4.0, -6.0];
-const LABEL: f32 = 36.0;
 
 /// Where we are among the folders, as far as it is about looking.
 pub struct Inside {
@@ -166,9 +160,8 @@ impl App {
             self.draw_plate(&faded(painter, t), f, inner.rect(b.expand(crate::draw::BOARD_PAD)));
         }
         let pile = self.doc.board.pile(id).to_vec();
-        if t < 1.0 {
-            self.draw_label(&faded(painter, 1.0 - t), &folder, r, f.t);
-        }
+        // units of the board for one of the pile
+        let unit = tile.height() / self.doc.board.pile_box(id).y;
         // everything else comes out from behind the pile
         if t > 0.0 {
             for u in self.doc.board.on(id).to_vec() {
@@ -177,7 +170,7 @@ impl App {
                     Unit::Item(i) if t < 1.0 => {
                         let Some(item) = self.doc.board.get(i) else { continue };
                         let there = inner.item(item);
-                        let from = in_pile(item, tile, 0);
+                        let from = in_pile(item, tile.center(), unit, 0);
                         self.draw_item(&faded(painter, t), f, &between(&from, &there, t));
                     }
                     u => self.draw_unit(&faded(painter, t), f, u, inner),
@@ -187,11 +180,11 @@ impl App {
         if t < 1.0 {
             for (n, i) in pile.iter().enumerate().rev() {
                 let Some(item) = self.doc.board.get(*i) else { continue };
-                let from = in_pile(item, tile, n);
+                let from = in_pile(item, tile.center(), unit, n);
                 // one that lies in a folder in this one stays where it is and gives way
                 let own = item.group == id;
                 let (now, seen) = if own { (between(&from, &inner.item(item), t), 1.0) } else { (from, 1.0 - t) };
-                self.draw_mat(&faded(painter, (1.0 - t) * seen), f, &now, tile.height() / TILE.y);
+                self.draw_mat(&faded(painter, (1.0 - t) * seen), f, &now, unit);
                 self.draw_item(&faded(painter, seen), f, &now);
             }
         }
@@ -205,22 +198,6 @@ impl App {
         let shade = quad.map(|p| p + vec2(0.0, 1.5 * unit * self.view.now.zoom));
         painter.add(Shape::convex_polygon(shade.to_vec(), Color32::from_black_alpha(60), Stroke::NONE));
         painter.add(Shape::convex_polygon(quad.to_vec(), if photo { theme::PHOTO } else { f.t.raised }, Stroke::new(1.0, f.t.border)));
-    }
-
-    fn draw_label(&self, painter: &Painter, folder: &Folder, r: Rect, t: &Tokens) {
-        let unit = r.height() / TILE.y;
-        let size = (30.0 * unit).min(theme::TEXT_MD);
-        if size < 7.0 {
-            return;
-        }
-        let count = painter.layout_no_wrap(self.doc.board.on(folder.id).len().to_string(), theme::sans(size), t.muted);
-        let gap = size * 0.5;
-        let name = crate::chrome::elide(painter, &folder.name, theme::medium(size), t.text, r.width() - count.size().x - gap);
-        let left = r.center().x - (name.size().x + gap + count.size().x) / 2.0;
-        // close to the pile, however large that is
-        let y = r.max.y - LABEL * unit + (LABEL * unit / 2.0).min(size + 4.0);
-        painter.galley(pos2(left, y - name.size().y / 2.0), name.clone(), t.text);
-        painter.galley(pos2(left + name.size().x + gap, y - count.size().y / 2.0), count, t.muted);
     }
 
     // ---------- what is under the pointer ----------
@@ -601,18 +578,14 @@ impl App {
     }
 }
 
-/// An item as number `n` of the pile on a tile.
-fn in_pile(item: &Item, tile: Rect, n: usize) -> Item {
-    let unit = tile.height() / TILE.y;
+/// An item as number `n` of a pile around `middle`.
+fn in_pile(item: &Item, middle: Pos2, unit: f32, n: usize) -> Item {
     let mut out = item.clone();
-    let half = item.half().max(Vec2::splat(1e-3));
-    let room = (PHOTOS.size() / 2.0 - Vec2::splat(BORDER)) * unit;
-    // a little smaller, so that they stay in the tile when they are turned
-    let k = (room.x / half.x).min(room.y / half.y) * 0.94;
+    let k = photo_scale(item) * unit;
     out.sx *= k;
     out.sy *= k;
     out.rot = TURNED[n];
-    out.set_centre(tile.min + PHOTOS.center().to_vec2() * unit);
+    out.set_centre(middle);
     out
 }
 /// On the way from one place to another.
@@ -634,15 +607,15 @@ mod tests {
     #[test]
     fn it_is_spread_out_before_we_are_in_it() {
         assert_eq!((spread(0.3), spread(SHUT), spread(OPEN)), (0.0, 1.0, 1.0));
-        let tile = Rect::from_min_size(pos2(100.0, 50.0), TILE);
+        let middle = pos2(100.0, 50.0);
         let mut i = crate::board::test_item(1, 0.0, 0.0);
         i.rot = 350.0;
-        for n in 0..crate::board::PILE {
-            let p = in_pile(&i, tile, n);
-            assert!(tile.contains_rect(p.bounds()), "{n}: {:?}", p.bounds());
+        for n in 0..TURNED.len() {
+            let p = in_pile(&i, middle, 1.0, n);
+            assert_eq!((p.centre(), p.rot), (middle, TURNED[n]));
             assert_eq!(between(&p, &i, 1.0).centre(), i.centre());
             assert!((between(&p, &i, 0.0).half() - p.half()).length() < 0.01);
         }
-        assert!((between(&in_pile(&i, tile, 0), &i, 0.5).rot + 5.0).abs() < 0.01, "the short way round");
+        assert!((between(&in_pile(&i, middle, 1.0, 0), &i, 0.5).rot + 5.0).abs() < 0.01, "the short way round");
     }
 }

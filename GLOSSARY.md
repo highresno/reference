@@ -10,7 +10,7 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
 | Note | `Content::Note` | src/board.rs | Text on the board |
 | Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | Has a canvas of its own, which one goes into. Was a frame around items until 2026-12-26 |
-| Tile | `Folder::tile` | src/board/folders.rs, src/folderview.rs | A folder as seen from outside: a pile of up to three photos with name and count |
+| Tile | `Folder::tile` | src/board/folders.rs, src/folderview.rs | A folder as seen from outside: a pile of up to three photos, and no larger than that. Had the name and the count under it until 2026-12-26 |
 | Canvas | `FolderId`, `Board::at` | src/board/folders.rs | The board itself (0) or the inside of a folder. `Board::at` is the one we are on |
 | Path | `App::path_ui` | src/folderview.rs | At the top inside a folder: the canvases around it |
 | Move out of folder | `Action::MoveOut` | src/folderview.rs | Also: hold it at the edge of the window, or drop it on the path |
