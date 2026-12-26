@@ -12,6 +12,7 @@ mod draw;
 mod export;
 mod folderview;
 mod gpu;
+mod handles;
 mod import;
 mod keymap;
 mod media;

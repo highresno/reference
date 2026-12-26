@@ -893,7 +893,11 @@ const MOUSE: &[(&str, &str)] = &[
     ("Put something in a folder", "Drag it onto the folder"),
     ("Take something out of a folder", "Hold it at the edge of the window"),
     ("Snap while moving", "Ctrl"),
-    ("Scale around the middle", "Alt + corner"),
+    ("Scale from the opposite side or corner", "Drag a corner or side"),
+    ("Scale from the middle", "Alt + corner or side"),
+    ("Crop", "Ctrl + corner or side"),
+    ("Stretch", "Shift + side"),
+    ("Rotate, with Ctrl in steps", "Drag outside a corner"),
     ("Move the window", "Right drag"),
     ("Into another program", "Drag out of the window"),
 ];
