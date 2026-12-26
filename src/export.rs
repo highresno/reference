@@ -27,6 +27,8 @@ pub enum Form {
 /// One item to hand out.
 pub struct Pick {
     pub item: Arc<Item>,
+    /// As it is seen from the canvas it was picked on, also when it lies in a folder there.
+    pub seen: Item,
     pub media: Option<Arc<Media>>,
     /// Where its video stands.
     pub at: f64,
@@ -126,10 +128,10 @@ fn image(store: &Store, item: &Item, m: &Media, at: f64) -> Result<image::RgbaIm
 /// Several items as one picture, laid out as on the board. Notes are left out.
 fn together(store: &Store, picks: &[(&Pick, &Arc<Media>)]) -> Result<image::RgbaImage, String> {
     use resvg::tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
-    let bounds = union(picks.iter().map(|(p, _)| p.item.bounds())).ok_or("Nothing to copy")?;
+    let bounds = union(picks.iter().map(|(p, _)| p.seen.bounds())).ok_or("Nothing to copy")?;
     // as sharp as the sharpest of them
     let native = |i: &Item, m: &Media| if m.kind == MediaKind::Vector { 2048.0 / (i.w * i.sx.abs()).max(i.h * i.sy.abs()) } else { 1.0 / i.sx.abs().min(i.sy.abs()).max(1e-3) };
-    let k = picks.iter().map(|(p, m)| native(&p.item, m)).fold(0.0, f32::max).min(LARGEST / bounds.width().max(bounds.height()));
+    let k = picks.iter().map(|(p, m)| native(&p.seen, m)).fold(0.0, f32::max).min(LARGEST / bounds.width().max(bounds.height()));
     let size = bounds.size() * k;
     let mut out = Pixmap::new((size.x.round() as u32).max(1), (size.y.round() as u32).max(1)).ok_or("Too large")?;
     for (p, m) in picks {
@@ -137,12 +139,12 @@ fn together(store: &Store, picks: &[(&Pick, &Arc<Media>)]) -> Result<image::Rgba
         let (w, h) = (i.width(), i.height());
         let mut pixels = Pixels { width: w, height: h, rgba: i.into_raw() };
         media::premultiply(&mut pixels.rgba);
-        let half = p.item.half() * k;
+        let half = p.seen.half() * k;
         let (w, h) = (((half.x * 2.0).round() as u32).max(1), ((half.y * 2.0).round() as u32).max(1));
         let pixels = media::resize(&pixels, w, h, fast_image_resize::FilterType::CatmullRom)?;
         let map = Pixmap::from_vec(pixels.rgba, IntSize::from_wh(w, h).ok_or("Too large")?).ok_or("The picture is broken")?;
-        let c = (p.item.centre() - bounds.min) * k;
-        let t = Transform::from_translate(c.x, c.y).pre_rotate(p.item.rot).pre_translate(-(w as f32) / 2.0, -(h as f32) / 2.0);
+        let c = (p.seen.centre() - bounds.min) * k;
+        let t = Transform::from_translate(c.x, c.y).pre_rotate(p.seen.rot).pre_translate(-(w as f32) / 2.0, -(h as f32) / 2.0);
         out.draw_pixmap(0, 0, map.as_ref(), &PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() }, t, None);
     }
     let (w, h) = (out.width(), out.height());
@@ -248,7 +250,7 @@ mod tests {
         let mut item = test_item(1, 0.0, 0.0);
         item.content = Content::Media(m.hash.clone());
         store.put(m, Some(svg.to_vec()));
-        let pick = |i: &Item| Pick { item: Arc::new(i.clone()), media: store.media(i.media().unwrap()), at: 0.0 };
+        let pick = |i: &Item| Pick { item: Arc::new(i.clone()), seen: i.clone(), media: store.media(i.media().unwrap()), at: 0.0 };
         let all = |i: &Item| copy(&store, &[pick(i)], vec![], Form::All).unwrap().0;
         let o = all(&item);
         assert_eq!(o.svg.as_deref(), Some(&svg[..]));

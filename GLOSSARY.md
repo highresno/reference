@@ -9,7 +9,11 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Media | `Media` | src/board.rs | The file behind an item. The same file is stored once, however many items show it |
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
 | Note | `Content::Note` | src/board.rs | Text on the board |
-| Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | A frame with a name around items. Its place and size follow from what lies in it |
+| Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | Has a canvas of its own, which one goes into. Was a frame around items until 2026-12-26 |
+| Tile | `Folder::tile` | src/board/folders.rs, src/folderview.rs | A folder as seen from outside: a pile of up to three photos with name and count |
+| Canvas | `FolderId`, `Board::at` | src/board/folders.rs | The board itself (0) or the inside of a folder. `Board::at` is the one we are on |
+| Path | `App::path_ui` | src/folderview.rs | At the top inside a folder: the canvases around it |
+| Move out of folder | `Action::MoveOut` | src/folderview.rs | Also: hold it at the edge of the window, or drop it on the path |
 | Group | `Action::Group`, `Item::tie`, `Folder::tie` | src/board/ties.rs | G. Things that are picked and moved together, as in the first version |
 | Put in a folder | `Action::Fold` | src/board/folders.rs | Ctrl+G. Was "Group in a folder" |
 | Ungroup | `Action::Ungroup` | src/app.rs | Ctrl+Alt+G. Dissolves the group, or else the folder |

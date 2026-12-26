@@ -82,6 +82,8 @@ pub const CONTROL: f32 = 28.0;
 pub const BAR: f32 = 36.0;
 /// The media panel, until the user drags it.
 pub const PANEL: f32 = 248.0;
+/// The white border of a photo, in both themes.
+pub const PHOTO: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF7);
 pub const RADIUS: f32 = 3.0;
 pub const RADIUS_POPOVER: f32 = 6.0;
 pub const S1: f32 = 4.0;
@@ -119,10 +121,10 @@ pub mod icon {
     pub const FILE: char = '\u{e008}';
     pub const OPACITY: char = '\u{e009}';
     pub const SOLO: char = '\u{e00a}';
-    pub const FOLDER: char = '\u{e00b}';
     pub const DOWN: char = '\u{e00c}';
     pub const RIGHT: char = '\u{e00d}';
     pub const PLAY: char = '\u{e00e}';
+    pub const BACK: char = '\u{e010}';
     pub const CHECK: char = '\u{e00f}';
 }
 

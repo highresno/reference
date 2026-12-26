@@ -28,8 +28,6 @@ pub mod label {
     pub const CLEAR_KEY: &str = "Clear";
     pub const RESET_KEY: &str = "Reset";
     pub const SWAP_KEYS: &str = "Swap";
-    pub const OPEN_FOLDER: &str = "Open folder";
-    pub const CLOSE_FOLDER: &str = "Close folder";
     pub const BACKGROUND_ONLY: &str = "Background only";
     pub const OPACITY_SHORT: &str = "Opacity";
     pub const END_SOLO: &str = "End solo";
@@ -236,6 +234,7 @@ impl App {
             self.ctx.set_sublayer(crate::panel::edge_layer(), layer);
             self.fade(&self.ctx.layer_painter(layer), area, self.fades().board);
         }
+        self.path_ui(area, t);
         self.popups(area, t);
         self.toasts_ui(area, t);
         self.update_card(area, t);
@@ -337,7 +336,7 @@ impl App {
                 self.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
             };
             let at = Rect::from_min_max(pos2(rect.min.x + S1, inner.min.y), pos2((room.max.x - S2).max(rect.min.x + S1), inner.max.y));
-            if at.width() > 40.0 && !self.doc.board.items().is_empty() {
+            if at.width() > 40.0 && !self.doc.board.items().is_empty() && self.doc.board.at() == 0 {
                 let dot = if self.doc.unsaved() { " •" } else { "" };
                 let g = elide(ui.painter(), &format!("{name}{dot}"), theme::medium(theme::TEXT_MD), t.text, at.width() - 2.0 * S2);
                 let hot = Rect::from_min_size(at.min, vec2(g.size().x + 2.0 * S2, at.height()));
@@ -507,7 +506,7 @@ impl App {
                         keep = false;
                     }
                     Some(Found::Item(id)) => {
-                        self.doc.board.reveal(id);
+                        self.go_to(area, id);
                         self.doc.board.select(Some(id), false);
                         self.focus(area, false);
                         keep = false;
@@ -649,8 +648,8 @@ impl App {
             &[Search, Keys, Updates],
         ];
         let item: &[&[Action]] =
-            &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Fold, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
-        let folder: &[&[Action]] = &[&[OpenFolder, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
+            &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Fold, MoveOut, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
+        let folder: &[&[Action]] = &[&[OpenFolder, MoveOut, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
         let selected: Vec<_> = self.doc.board.selected().collect();
@@ -669,6 +668,7 @@ impl App {
         // what can't matter here is left out
         let fits = |a: &Action| match a {
             Ungroup => self.doc.board.grouped() || self.doc.board.selected_units().iter().any(|u| matches!(u, Unit::Folder(_))),
+            MoveOut => self.doc.board.at() != 0,
             Group => self.doc.board.can_tie(),
             Fold | Arrange | SameHeight if !selected.is_empty() => selected.len() > 1,
             CopyOutlines => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| m.ext.starts_with("svg")),
@@ -692,8 +692,6 @@ impl App {
             }
             for a in part {
                 let name = match a {
-                    OpenFolder if self.doc.board.selected_folder().and_then(|f| self.doc.board.folder(f)).is_some_and(|f| f.closed) => label::OPEN_FOLDER,
-                    OpenFolder => label::CLOSE_FOLDER,
                     Theme if t.dark => label::LIGHT_MODE,
                     Theme => label::DARK_MODE,
                     a => command(*a).name,
@@ -891,8 +889,10 @@ const MOUSE: &[(&str, &str)] = &[
     ("Zoom by dragging", "Ctrl + middle drag"),
     ("Add to selection", "Ctrl + click"),
     ("Focus one item, again to go back", "Double-click"),
-    ("Open or close a folder", "Double-click it"),
-    ("Into or out of a folder", "Drag"),
+    ("Into a folder, and out again", "Double-click, F or zoom, Esc"),
+    ("One folder out, and see all of it", "F F"),
+    ("Put something in a folder", "Drag it onto the folder"),
+    ("Take something out of a folder", "Hold it at the edge of the window"),
     ("Snap while moving", "Ctrl"),
     ("Scale around the middle", "Alt + corner"),
     ("Move the window", "Right drag"),

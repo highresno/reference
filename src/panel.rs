@@ -286,10 +286,10 @@ impl App {
 
                             let held = self.ctx.input(|i| i.modifiers);
                             if response.clicked() {
-                                self.doc.board.select(Some(item.id), held.command);
                                 if !held.command {
-                                    self.doc.board.reveal(item.id);
+                                    self.go_to(area, item.id);
                                 }
+                                self.doc.board.select(Some(item.id), held.command);
                                 if !held.command {
                                     self.focus(area, false);
                                 }

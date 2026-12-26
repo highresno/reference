@@ -14,7 +14,7 @@ const HISTORY_LIMIT: usize = 300;
 
 mod folders;
 mod ties;
-pub use folders::{Folder, FolderId, Folders, Frame, Unit};
+pub use folders::{Folder, FolderId, Folders, Lens, PILE, TILE, Unit};
 
 pub type ItemId = u64;
 
@@ -164,10 +164,8 @@ pub struct Board {
     pending: Option<Step>,
     layout: folders::Layout,
     hold: Option<folders::Hold>,
-    /// The folder that was pointed at last.
-    picked: Option<FolderId>,
-    /// In solo there are only items, no folders.
-    unfolded: bool,
+    /// The folders we are in, outermost first.
+    trail: Vec<FolderId>,
 }
 
 impl Board {
@@ -175,32 +173,24 @@ impl Board {
     pub fn new(items: Vec<Item>) -> Self {
         Self::load(items, vec![])
     }
-    pub fn load(mut items: Vec<Item>, folders: Vec<Folder>) -> Self {
+    pub fn load(mut items: Vec<Item>, mut folders: Vec<Folder>) -> Self {
         folders::groups_of_old(&mut items, &folders);
+        folders::tiles_of_old(&items, &mut folders);
         let next_id = items.iter().map(|i| i.id.max(i.group).max(i.tie)).chain(folders.iter().map(|f| f.id.max(f.tie))).max().unwrap_or(0) + 1;
         let mut b = Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), folders: Arc::new(folders), next_id, ..Default::default() };
         folders::tidy(&mut b.items, &mut b.folders);
         b.refresh();
         b
     }
-    pub fn unfold(&mut self, on: bool) {
-        if self.unfolded != on {
-            self.unfolded = on;
-            self.refresh();
-        }
-    }
     pub fn items(&self) -> &[Arc<Item>] {
         &self.items
-    }
-    pub fn snapshot(&self) -> Items {
-        self.items.clone()
     }
     pub fn new_id(&mut self) -> ItemId {
         self.next_id += 1;
         self.next_id - 1
     }
     pub fn get(&self, id: ItemId) -> Option<&Item> {
-        self.items.iter().find(|i| i.id == id).map(|i| &**i)
+        self.index(id).map(|n| &*self.items[n])
     }
     pub fn selected(&self) -> impl Iterator<Item = &Arc<Item>> {
         self.items.iter().filter(|i| self.selection.contains(&i.id))
@@ -265,8 +255,9 @@ impl Board {
             }
         });
     }
+    /// Change the items that are selected here. What lies in a selected folder stays as it is.
     pub fn edit_selected(&mut self, change: impl FnMut(&mut Item)) {
-        let ids = self.selection.clone();
+        let ids = self.items_here().map(|i| i.id).filter(|i| self.selection.contains(i)).collect();
         self.edit_items(&ids, change);
     }
     pub fn undo(&mut self) -> bool {
@@ -289,8 +280,11 @@ impl Board {
         self.items = step.items;
         self.folders = step.folders;
         self.hold = None;
-        self.refresh();
         self.selection = step.selection;
+        self.refresh();
+        // only what can be seen from here
+        let there = self.ids_of(self.on(self.at()));
+        self.selection.retain(|i| there.contains(i));
         self.revision += 1;
     }
 
@@ -346,25 +340,23 @@ impl Board {
         });
     }
     pub fn select(&mut self, id: Option<ItemId>, toggle: bool) {
-        let ids = self.with_group(id.into_iter().collect());
-        self.picked = None;
-        if toggle {
-            let remove = ids.iter().all(|i| self.selection.contains(i));
-            for i in ids {
-                if remove {
-                    self.selection.remove(&i);
-                } else {
-                    self.selection.insert(i);
-                }
-            }
-        } else {
+        self.pick_ids(id.into_iter().collect(), toggle);
+    }
+    /// Select these and what is grouped with them.
+    fn pick_ids(&mut self, ids: HashSet<ItemId>, toggle: bool) {
+        let ids = self.with_group(ids);
+        if !toggle {
             self.selection = ids;
+        } else if ids.iter().all(|i| self.selection.contains(i)) {
+            self.selection.retain(|i| !ids.contains(i));
+        } else {
+            self.selection.extend(ids);
         }
     }
 
-    /// What is seen of everything, with folders and their frames.
+    /// Around everything on the canvas we are at.
     pub fn bounds(&self) -> Option<Rect> {
-        union(self.children(0).into_iter().filter_map(|u| self.place_of(u)))
+        self.contents(self.at())
     }
     pub fn selection_bounds(&self) -> Option<Rect> {
         union(self.selected_units().into_iter().filter_map(|u| self.place_of(u)))
@@ -384,7 +376,7 @@ impl Board {
     pub fn same_height(&mut self) {
         let notes: HashSet<ItemId> = self.items.iter().filter(|i| i.media().is_none()).map(|i| i.id).collect();
         let mut order = in_rows(self.to_arrange().into_iter().filter(|i| !notes.contains(&i.id)).collect());
-        let row = middle_height(&order);
+        let row = middle_height(order.iter().map(|i| i.bounds().height()));
         for i in &mut order {
             let k = row / i.bounds().height().max(1e-3);
             i.sx *= k;
@@ -396,26 +388,19 @@ impl Board {
         // sizes may have changed on the way here: it stays around the middle of where everything was
         let Some(area) = union(order.iter().filter_map(|i| self.place_of(if self.folder(i.id).is_some() { Unit::Folder(i.id) } else { Unit::Item(i.id) }))) else { return };
         layout_rows(&mut order, area.center());
-        let new = self.follow(order);
-        self.edit(|items| {
-            for i in items.iter_mut() {
-                if let Some(n) = new.get(&i.id) {
-                    *i = Arc::new(n.clone());
-                }
-            }
-        });
+        self.put(&order.into_iter().map(|i| (i.id, i)).collect());
     }
 }
 
 /// Row by row, left to right.
 fn in_rows(mut order: Vec<Item>) -> Vec<Item> {
-    let row = middle_height(&order);
+    let row = middle_height(order.iter().map(|i| i.bounds().height()));
     order.sort_by(|a, b| (a.y / row).round().total_cmp(&(b.y / row).round()).then(a.x.total_cmp(&b.x)));
     order
 }
 
-fn middle_height(items: &[Item]) -> f32 {
-    let mut heights: Vec<f32> = items.iter().map(|i| i.bounds().height()).collect();
+fn middle_height(heights: impl Iterator<Item = f32>) -> f32 {
+    let mut heights: Vec<f32> = heights.collect();
     heights.sort_by(f32::total_cmp);
     heights.get(heights.len() / 2).copied().unwrap_or(1.0).max(1.0)
 }

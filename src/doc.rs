@@ -78,7 +78,8 @@ impl Doc {
         self.path.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "Unsaved board".into(), |n| n.to_string_lossy().into_owned())
     }
     fn state(&self, view: &View) -> BoardState {
-        let c = view.target();
+        // boards open on the board itself, looking at the same thing
+        let c = self.board.trail().iter().rev().fold(view.target(), |c, f| c.through(self.board.lens(*f)));
         // a note nobody has written in yet is not worth keeping
         let blank = |i: &Item| matches!(&i.content, Content::Note(t) if t.trim().is_empty());
         BoardState {
@@ -100,6 +101,7 @@ impl App {
         self.shut(old, &old_view);
         self.solo = None;
         self.canvas = Canvas::default();
+        self.inside = Default::default();
         self.imports.clear();
         self.arrived = unbounded();
         self.title();

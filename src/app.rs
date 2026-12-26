@@ -1,11 +1,12 @@
 //! The app: one window, one board. What each action does. Drawing is in draw.rs and chrome.rs.
 
-use crate::board::{FULL_CROP, Item, ItemId, Media, MediaKind, import_scale, union};
+use crate::board::{FULL_CROP, FolderId, Item, ItemId, Media, MediaKind, import_scale, union};
 use crate::camera::{Camera, View};
 use crate::canvas::{Canvas, Fitted, Gesture};
 use crate::chrome::Chrome;
 use crate::doc::{Doc, Next};
 use crate::export::Form;
+use crate::folderview::Inside;
 use crate::gpu::Gpu;
 use crate::import::{Imported, Progress};
 use crate::keymap::{Action, Keymap};
@@ -33,6 +34,8 @@ pub struct Solo {
     /// The view to go back to.
     view: Camera,
     fitted: Option<Fitted>,
+    /// The canvas it began on.
+    pub at: FolderId,
 }
 
 pub struct Toast {
@@ -47,6 +50,7 @@ pub struct App {
     pub doc: Doc,
     pub view: View,
     pub canvas: Canvas,
+    pub inside: Inside,
     pub chrome: Chrome,
     pub panel: Panel,
     pub prefs: Prefs,
@@ -75,6 +79,8 @@ pub struct App {
     pub taken_at: Option<Pos2>,
     pub frames: std::collections::VecDeque<f32>,
     last_f: f64,
+    /// The canvas we were on then.
+    last_f_at: FolderId,
     pub release_pointer: bool,
     pub bench: Option<crate::bench::Bench>,
     /// Tab keys kept from egui.
@@ -113,6 +119,7 @@ impl App {
             gpu,
             view: View::default(),
             canvas: Canvas::default(),
+            inside: Inside::default(),
             chrome: Chrome::default(),
             panel: Panel::default(),
             keymap: Keymap::new(&prefs.keys),
@@ -139,6 +146,7 @@ impl App {
             taken_at: None,
             frames: Default::default(),
             last_f: -10.0,
+            last_f_at: 0,
             release_pointer: false,
             updates: if bench.is_none() { Updates::start(&ctx) } else { None },
             leaving_for_update: false,
@@ -185,7 +193,7 @@ impl App {
     // ---------- actions ----------
 
     pub fn start(&mut self, kind: Kind, area: Rect) {
-        let items = self.doc.board.selected().cloned().collect();
+        let items = self.doc.board.in_hand();
         self.doc.board.begin();
         match self.following(kind, items, area) {
             Some(t) => self.canvas.gesture = Gesture::Transform(t),
@@ -202,7 +210,11 @@ impl App {
         let to = self.canvas.drop_to.take();
         if keep {
             if let Some(to) = to {
-                self.doc.board.put_in(to);
+                let units = self.doc.board.selected_units();
+                self.doc.board.send(&units, to, None);
+                if to != self.doc.board.at() {
+                    self.doc.board.selection.clear();
+                }
             }
             self.doc.board.commit()
         } else {
@@ -215,9 +227,23 @@ impl App {
     }
 
     pub fn focus(&mut self, area: Rect, everything: bool) {
+        if !everything && let Some(f) = self.doc.board.selected_folder() {
+            return self.go_in(area, f);
+        }
         let one = if everything { None } else { self.doc.board.selection_bounds() };
         self.fit_to(area, one.map_or(Fitted::Everything, Fitted::Part));
         self.canvas.before_focus = None;
+    }
+    /// One folder out from the canvas `from`, and all of what is there in view. The first F of the two can have
+    /// brought us into the folder that is selected.
+    fn step_out(&mut self, area: Rect, from: FolderId) {
+        let to = self.doc.board.folder(from).map_or(0, |f| f.parent);
+        if self.doc.board.at() != to {
+            self.go_out(area, to);
+        }
+        // or the next F would go straight in again
+        self.doc.board.select(None, false);
+        self.focus(area, true);
     }
     /// Go there, and stay fitted when the window changes size, until the user pans or zooms.
     pub fn fit_to(&mut self, area: Rect, what: Fitted) {
@@ -245,16 +271,27 @@ impl App {
         if self.solo.is_none() {
             return self.doc.board.bounds();
         }
-        union(self.doc.board.items().iter().filter(|i| self.shown(i.id)).map(|i| i.bounds()))
+        let board = &self.doc.board;
+        union(board.on(board.at()).iter().filter(|u| self.unit_shown(**u)).filter_map(|u| board.place_of(*u)))
     }
     /// What the media panel leaves for the pictures.
     fn free(&self, area: Rect) -> Rect {
-        area.with_max_x(area.max.x - self.panel_takes(area))
+        self.free_in(area, self.doc.board.at() != 0)
+    }
+    /// The same, on the canvas in a folder: there the path is at the top.
+    fn free_in(&self, area: Rect, folder: bool) -> Rect {
+        let top = if folder && !self.clean { theme::CONTROL + theme::S1 } else { 0.0 };
+        Rect::from_min_max(area.min + vec2(0.0, top.min(area.height() * 0.2)), egui::pos2(area.max.x - self.panel_takes(area), area.max.y))
     }
     /// `b` as large as it can be in what the media panel leaves free.
     pub fn fit(&self, area: Rect, b: Rect) -> Camera {
-        let free = self.free(area);
+        self.fit_on(self.doc.board.at(), area, b)
+    }
+    /// The same on another canvas.
+    pub fn fit_on(&self, canvas: FolderId, area: Rect, b: Rect) -> Camera {
+        let free = self.free_in(area, canvas != 0);
         let mut to = View::fit(free, b);
+        to.zoom = to.zoom.min(self.as_piles(canvas, area, b));
         to.centre -= (free.center() - area.center()) / to.zoom;
         to
     }
@@ -317,7 +354,11 @@ impl App {
             CopyFile => self.copy(Form::File, false),
             CopyOutlines => self.copy(Form::Outlines, false),
             Paste => self.paste(area),
-            SelectAll => self.doc.board.selection = self.doc.board.items().iter().filter(|i| self.shown(i.id)).map(|i| i.id).collect(),
+            SelectAll => {
+                let board = &self.doc.board;
+                let all: Vec<_> = board.on(board.at()).iter().copied().filter(|u| self.unit_shown(*u)).collect();
+                self.doc.board.selection = board.ids_of(&all);
+            }
             SelectVectors => {
                 let ids: HashSet<ItemId> = self
                     .doc
@@ -329,6 +370,11 @@ impl App {
                     .collect();
                 if ids.is_empty() {
                     self.say("No vector files on this board");
+                }
+                // also those in folders, which can't be seen from here
+                let away = ids.iter().filter(|i| self.doc.board.canvas_of(**i) != self.doc.board.at()).count();
+                if away > 0 {
+                    self.say(format!("{} vector files selected, {away} of them in other folders", ids.len()));
                 }
                 self.doc.board.selection = ids;
             }
@@ -368,15 +414,19 @@ impl App {
             }
             ResetCrop => self.doc.board.edit_selected(|i| crate::transform::set_crop(i, FULL_CROP)),
             Group | Fold | Ungroup => {
-                // solo knows only items
-                self.doc.board.unfold(false);
                 let board = &mut self.doc.board;
                 let done = match a {
                     Group => board.tie(),
                     Fold => board.fold(),
                     _ => board.untie() || board.unfold_selected(),
                 };
-                self.doc.board.unfold(self.solo.is_some());
+                if a == Fold
+                    && done
+                    && let Some(tile) = self.doc.board.selection_bounds()
+                    && self.as_piles(self.doc.board.at(), area, tile) < self.view.target().zoom
+                {
+                    self.fit_to(area, Fitted::Part(tile));
+                }
                 if !done {
                     self.say(match a {
                         Group => "Select two or more things that are not a group already",
@@ -386,10 +436,11 @@ impl App {
                 }
             }
             OpenFolder => match self.doc.board.selected_folder() {
-                Some(f) => self.toggle_folder(f),
+                Some(f) => self.go_in(area, f),
                 None => self.say("Select one folder first"),
             },
             // the view stays: Focus is for who wants to see it all
+            MoveOut => self.move_out(),
             Arrange => self.doc.board.arrange(),
             SameHeight => self.doc.board.same_height(),
             Front => self.doc.board.reorder_selected(true),
@@ -400,6 +451,7 @@ impl App {
                 n.set_centre(at);
                 let id = n.id;
                 self.doc.board.begin();
+                n.group = self.doc.board.at();
                 self.doc.board.add(vec![n], vec![]);
                 self.canvas.edit_note(id, String::new());
             }
@@ -412,11 +464,15 @@ impl App {
                 }
             }
             Focus => {
-                let twice = now - self.last_f < 0.35;
-                self.last_f = if twice { -10.0 } else { now };
-                self.focus(area, twice);
+                if now - self.last_f < 0.35 {
+                    self.last_f = -10.0;
+                    self.step_out(area, self.last_f_at);
+                } else {
+                    (self.last_f, self.last_f_at) = (now, self.doc.board.at());
+                    self.focus(area, false);
+                }
             }
-            FrameAll => self.focus(area, true),
+            FrameAll => self.step_out(area, self.doc.board.at()),
             Zoom1 | Zoom2 | Zoom4 | Zoom8 => {
                 let n = match a {
                     Zoom1 => 1.0,
@@ -444,8 +500,7 @@ impl App {
                     Some(_) => self.end_solo(),
                     None if picked.is_empty() => self.say("Select something first"),
                     None => {
-                        self.solo = Some(self::Solo { items: picked, from: self.doc.board.next(), view: self.view.target(), fitted: self.canvas.fitted });
-                        self.doc.board.unfold(true);
+                        self.solo = Some(self::Solo { items: picked, from: self.doc.board.next(), view: self.view.target(), fitted: self.canvas.fitted, at: self.doc.board.at() });
                         self.focus(area, true);
                     }
                 }
@@ -484,7 +539,7 @@ impl App {
                 };
                 // as far as it looks, whatever the zoom
                 let d = d / self.view.now.zoom.min(1.0);
-                self.doc.board.edit_selected(|i| i.set_centre(i.centre() + d));
+                self.doc.board.shift_selected(d);
             }
             Search => self.chrome.ask_search(),
             Opacity => self.chrome.ask_opacity(area.right_top()),
@@ -584,7 +639,9 @@ impl App {
     }
     pub fn end_solo(&mut self) {
         if let Some(s) = self.solo.take() {
-            self.doc.board.unfold(false);
+            if s.at != self.doc.board.at() {
+                return;
+            }
             let now = self.time();
             // the window may have changed size since
             let fit = s.fitted.zip(self.canvas.fitted_in).and_then(|(what, (area, _))| self.camera_for(area, what));
@@ -594,7 +651,8 @@ impl App {
     }
     /// Solo with nothing left in it would look like a lost board.
     fn watch_solo(&mut self) {
-        if self.solo.is_some() && !self.doc.board.items().iter().any(|i| self.shown(i.id)) {
+        if self.solo.is_some() && !self.doc.board.items().iter().any(|i| self.shown(i.id)) || self.solo.as_ref().is_some_and(|s| s.at != 0 && self.doc.board.folder(s.at).is_none())
+        {
             self.end_solo();
         }
     }
@@ -602,7 +660,7 @@ impl App {
     fn next_item(&mut self, area: Rect, on: bool) {
         // with one item alone on screen the next one takes its place
         let alone = self.solo.as_ref().is_some_and(|s| s.items.len() == 1);
-        let order = self.doc.board.reading_order(|i| (alone || self.shown(i.id)) && self.doc.board.hidden_in(i.id).is_none());
+        let order = self.doc.board.reading_order(|i| (alone || self.shown(i.id)) && i.group == self.doc.board.at());
         if order.is_empty() {
             return;
         }
@@ -693,6 +751,9 @@ impl eframe::App for App {
         self.watch_leaving();
         self.watch_updates();
         self.desktop.keep_opacity(self.window_opacity());
+        if self.see.works() {
+            self.desktop.clear_behind();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
