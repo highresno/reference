@@ -18,7 +18,9 @@ const LINE: f32 = 3.0;
 const LINE_LIT: f32 = 5.0;
 const FAINT: f32 = 0.3;
 /// How far from the side of the window the line can be taken hold of.
-const GRIP: f32 = 16.0;
+const GRIP: f32 = 18.0;
+/// The pointer moves this far before a press is a drag.
+const DRAG_START: f32 = 3.0;
 /// The outermost part of that still resizes the window.
 const WINDOW_PART: f32 = 3.0;
 const NARROWEST: f32 = 132.0;
@@ -31,7 +33,7 @@ const THUMBNAIL: f32 = 104.0;
 /// The line lights up when the pointer is this close.
 const NEAR: f32 = 56.0;
 /// How far beside the edge it can still be taken hold of.
-const REACH: f32 = 5.0;
+const REACH: f32 = 8.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Filter {
@@ -47,6 +49,8 @@ pub struct Panel {
     filter: Filter,
     find: String,
     press: Option<(ItemId, Pos2)>,
+    /// Where the edge was pressed, until that is a drag or a click.
+    held: Option<Pos2>,
     drag: Option<Drag>,
     /// Its width when the user opened it in a window that is too small for the width it had.
     squeezed: Option<f32>,
@@ -62,7 +66,7 @@ struct Drag {
 
 impl Panel {
     pub fn dragging(&self) -> bool {
-        self.drag.is_some()
+        self.held.is_some() || self.drag.is_some()
     }
 }
 
@@ -124,7 +128,7 @@ impl App {
 
     pub fn panel_ui(&mut self, area: Rect, t: &'static Tokens) {
         if !self.panel_shown() {
-            self.panel.drag = None;
+            (self.panel.held, self.panel.drag) = (None, None);
             return;
         }
         if fits(self.prefs.panel_width, area.width()) {
@@ -134,6 +138,14 @@ impl App {
             self.open_panel(area, width, t);
         }
         self.panel_edge(area, t);
+    }
+
+    /// Decided together with the canvas, so that a press never goes to both, or to neither.
+    pub fn take_edge(&mut self) {
+        let primary = self.ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+        if primary && matches!(self.canvas.gesture, Gesture::None) && !self.chrome.modal() {
+            self.panel.held = self.pressed_at().filter(|p| self.ctx.layer_id_at(*p) == Some(edge_layer()));
+        }
     }
 
     /// The edge of the open panel, or the line: what is dragged, and what a click opens.
@@ -160,7 +172,7 @@ impl App {
             }
 
             // the window can still be made larger from its own edge and corners
-            let from = self.ctx.input(|i| i.pointer.press_origin()).or(pointer);
+            let from = self.panel.held.or(pointer);
             let window = from.and_then(|p| self.window_edge(area, p)).filter(|d| match d {
                 egui::ResizeDirection::East => open.is_none() && from.is_some_and(|p| p.x > area.max.x - WINDOW_PART),
                 _ => true,
@@ -171,11 +183,21 @@ impl App {
                     _ => CursorIcon::ResizeHorizontal,
                 });
             }
-            if r.drag_started_by(egui::PointerButton::Primary) {
-                if let Some(d) = window {
-                    self.ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
-                } else if let Some(p) = from {
-                    self.panel.drag = Some(Drag { grip: x - p.x, before: self.prefs.panel_width });
+            let down = self.ctx.input(|i| i.pointer.primary_down());
+            if let (Some(from), Some(p)) = (self.panel.held, pointer) {
+                if (p - from).length() > DRAG_START {
+                    self.panel.held = None;
+                    if let Some(d) = window {
+                        self.ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
+                    } else {
+                        self.panel.drag = Some(Drag { grip: x - from.x, before: self.prefs.panel_width });
+                    }
+                } else if !down {
+                    self.panel.held = None;
+                    if open.is_none() {
+                        self.toggle_panel(area);
+                        self.ctx.request_repaint();
+                    }
                 }
             }
             if let (Some(drag), Some(p)) = (self.panel.drag, pointer) {
@@ -184,13 +206,10 @@ impl App {
                     // the pictures move along in the next frame
                     self.ctx.request_repaint();
                 }
-                if !self.ctx.input(|i| i.pointer.primary_down()) {
+                if !down {
                     self.panel.drag = None;
                     self.prefs.save();
                 }
-            } else if r.clicked() && open.is_none() {
-                self.toggle_panel(area);
-                self.ctx.request_repaint();
             }
         });
     }

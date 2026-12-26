@@ -157,6 +157,8 @@ pub fn apply(ctx: &egui::Context, t: &Tokens) {
     ctx.set_theme(if t.dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.all_styles_mut(|s| {
         s.interaction.selectable_labels = false;
+        // what is pressed is what lies under the pointer, not something near it: the canvas would take the same press
+        s.interaction.interact_radius = 0.0;
         s.interaction.tooltip_delay = 0.35;
         s.spacing.item_spacing = vec2(S1, S1);
         s.spacing.button_padding = vec2(S3, S1);

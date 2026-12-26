@@ -128,7 +128,12 @@ impl App {
         if self.view.tick(time) {
             self.ctx.request_repaint();
         }
-        let over = r.contains_pointer() && !self.chrome.modal();
+        // a fast hand is already somewhere else when the frame is drawn: a press belongs to what it went down on
+        let over = match self.pressed_at() {
+            Some(p) => area.contains(p) && self.ctx.layer_id_at(p).is_none_or(|l| l == r.layer_id),
+            None => r.contains_pointer(),
+        } && !self.chrome.modal();
+        self.take_edge();
         self.keys(area);
         self.wheel(area, over);
         self.mouse(area, over);
@@ -287,6 +292,16 @@ impl App {
 
     // ---------- mouse ----------
 
+    /// Where a button went down since the frame before.
+    pub fn pressed_at(&self) -> Option<Pos2> {
+        self.ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
+                _ => None,
+            })
+        })
+    }
+
     fn mouse(&mut self, area: Rect, over: bool) {
         // a pen, or a click during a slow frame, can go down and up between two frames
         let both = self.ctx.input(|i| [PointerButton::Primary, PointerButton::Secondary].into_iter().any(|b| i.pointer.button_pressed(b) && i.pointer.button_released(b)));
@@ -313,13 +328,7 @@ impl App {
         let mut known = if matches!(self.canvas.gesture, Gesture::None) { pos } else { self.canvas.pointer };
         // a fast hand moves on before the frame is drawn: what it grabs is where the button went down
         if (left || right || middle) && matches!(self.canvas.gesture, Gesture::None | Gesture::Crop { .. }) {
-            let at = self.ctx.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
-                    _ => None,
-                })
-            });
-            known = at.or(known);
+            known = self.pressed_at().or(known);
             self.ctx.request_repaint();
         }
         let Some(p) = known else {
