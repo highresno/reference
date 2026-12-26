@@ -51,6 +51,7 @@ impl Desktop {
         Self
     }
     pub fn set_opacity(&self, _opacity: f32) {}
+    pub fn clear_behind(&self) {}
     pub fn keep_opacity(&self, _opacity: f32) {}
     pub fn drag_out(&self, files: &[PathBuf]) -> Result<bool, String> {
         log::info!("drag out: {files:?}");

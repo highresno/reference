@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::{COLORREF, GlobalFree, HANDLE, HGLOBAL, HWND, POINT, POINTL, S_OK};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{BLACKNESS, GetDC, PatBlt, ReleaseDC, ScreenToClient};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED, TYMED_HGLOBAL, TYMED_ISTREAM};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
@@ -18,7 +18,7 @@ use windows::Win32::System::Ole::{
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{BHID_DataObject, DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, SHCreateShellItemArrayFromIDLists, SHDoDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetLayeredWindowAttributes, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+    GWL_EXSTYLE, GetClientRect, GetCursorPos, GetLayeredWindowAttributes, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
 };
 use windows::core::{HSTRING, Ref, Result as WinResult, implement};
 
@@ -336,6 +336,8 @@ impl IDropTarget_Impl for Target_Impl {
 
 pub struct Desktop {
     hwnd: Option<HWND>,
+    /// The size of the window that `clear_behind` has seen, and for how many frames.
+    cleared: std::cell::Cell<((i32, i32), u8)>,
 }
 
 impl Desktop {
@@ -343,7 +345,7 @@ impl Desktop {
     pub fn new(window: &impl raw_window_handle::HasWindowHandle, send: impl Fn(DropEvent) + 'static) -> Self {
         let hwnd = match window.window_handle().map(|h| h.as_raw()) {
             Ok(raw_window_handle::RawWindowHandle::Win32(h)) => HWND(h.hwnd.get() as *mut c_void),
-            _ => return Self { hwnd: None },
+            _ => return Self { hwnd: None, cleared: Default::default() },
         };
         let target: IDropTarget = Target { hwnd: hwnd.0 as isize, ok: AtomicBool::new(false), send: Box::new(send) }.into();
         // SAFETY: the window belongs to this thread. OLE stays on for as long as the thread lives.
@@ -356,7 +358,7 @@ impl Desktop {
                 log::error!("drop target: {e}");
             }
         }
-        Self { hwnd: Some(hwnd) }
+        Self { hwnd: Some(hwnd), cleared: Default::default() }
     }
 
     /// 1 = solid.
@@ -372,6 +374,28 @@ impl Desktop {
             } else if style & layered != 0 {
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !layered);
+            }
+        }
+    }
+
+    /// Every window has a surface of its own behind what the graphics card draws. Windows makes it white where the
+    /// window grows, and that would be seen through ours. Black without alpha is nothing at all.
+    pub fn clear_behind(&self) {
+        let Some(hwnd) = self.hwnd else { return };
+        // SAFETY: our own window; the device context is given back at once.
+        unsafe {
+            let mut r = Default::default();
+            if GetClientRect(hwnd, &mut r).is_err() {
+                return;
+            }
+            let (size, times) = self.cleared.get();
+            let times = if size == (r.right, r.bottom) { times } else { 0 };
+            // the white can come a few frames after the size
+            if times < 10 {
+                let dc = GetDC(Some(hwnd));
+                let _ = PatBlt(dc, 0, 0, r.right, r.bottom, BLACKNESS);
+                ReleaseDC(Some(hwnd), dc);
+                self.cleared.set(((r.right, r.bottom), times + 1));
             }
         }
     }
