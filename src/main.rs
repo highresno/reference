@@ -11,7 +11,9 @@ mod cursor;
 mod doc;
 mod draw;
 mod dropper;
+mod explorer;
 mod export;
+mod files;
 mod folderview;
 mod gpu;
 mod handles;
@@ -29,6 +31,7 @@ mod seethrough;
 mod share;
 mod store;
 mod theme;
+mod thumbnail;
 mod transform;
 mod update;
 

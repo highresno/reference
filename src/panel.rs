@@ -5,12 +5,10 @@
 use crate::app::App;
 use crate::board::{ItemId, MediaKind};
 use crate::canvas::Gesture;
-use crate::chrome::{elide, field, matches};
+use crate::chrome::{choice, elide, field, matches, tile_picture};
 use crate::keymap::Action;
 use crate::theme::{self, S1, S2, Tokens, icon};
-use egui::{
-    Align2, Area, Color32, CursorIcon, Id, LayerId, Mesh, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, UiBuilder, ViewportCommand, pos2, vec2,
-};
+use egui::{Align2, Area, CursorIcon, Id, LayerId, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, UiBuilder, ViewportCommand, pos2, vec2};
 
 const HINT: &str = "Search media";
 const NOTHING: &str = "Nothing found";
@@ -211,12 +209,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
                 for (f, name) in [(Filter::All, "All"), (Filter::Images, "Images"), (Filter::Video, "Video"), (Filter::Vector, "Vector")] {
-                    let on = self.panel.filter == f;
-                    let text = RichText::new(name).font(theme::sans(theme::TEXT_SM)).color(if on { t.accent } else { t.muted });
-                    if ui
-                        .add(egui::Button::new(text).fill(if on { t.accent.gamma_multiply(0.18) } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).min_size(vec2(0.0, 24.0)))
-                        .clicked()
-                    {
+                    if choice(ui, t, name, self.panel.filter == f) {
                         self.panel.filter = f;
                     }
                 }
@@ -257,16 +250,7 @@ impl App {
                             ui.painter().rect_filled(tile, theme::RADIUS, t.raised);
                             let k = self.ctx.pixels_per_point();
                             if let Some(id) = self.doc.pictures.get(m, cell * k, 1e7).filter(|_| m.kind != MediaKind::File) {
-                                let s = vec2(m.width, m.height);
-                                let s = s * ((tile.width() - 8.0) / s.x).min((tile.height() - 8.0) / s.y);
-                                if let Some(tone) = self.doc.pictures.tone(&m.hash)
-                                    && if t.dark { tone < 0.22 } else { tone > 0.85 }
-                                {
-                                    ui.painter().rect_filled(tile, theme::RADIUS, t.plate);
-                                }
-                                let mut mesh = Mesh::with_texture(id);
-                                mesh.add_rect_with_uv(Rect::from_center_size(tile.center(), s), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-                                ui.painter().add(Shape::mesh(mesh));
+                                tile_picture(ui.painter(), t, tile, id, vec2(m.width, m.height), self.doc.pictures.tone(&m.hash), 8.0);
                             } else {
                                 ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::FILE, theme::icon_font(20.0), t.muted);
                             }

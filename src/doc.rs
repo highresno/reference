@@ -383,7 +383,7 @@ impl App {
 }
 
 /// `X:\Job\Assets\Refs` says `X:\Job\Assets\Refs`, then the project above it.
-fn project_folders(from: &Path) -> Vec<PathBuf> {
+pub fn project_folders(from: &Path) -> Vec<PathBuf> {
     const INSIDE: &[&str] = &[
         "ref",
         "refs",

@@ -121,11 +121,24 @@ pub mod icon {
     pub const FILE: char = '\u{e008}';
     pub const OPACITY: char = '\u{e009}';
     pub const SOLO: char = '\u{e00a}';
+    pub const FOLDER: char = '\u{e00b}';
     pub const DOWN: char = '\u{e00c}';
     pub const RIGHT: char = '\u{e00d}';
     pub const PLAY: char = '\u{e00e}';
-    pub const BACK: char = '\u{e010}';
     pub const CHECK: char = '\u{e00f}';
+    pub const BACK: char = '\u{e010}';
+    pub const UP: char = '\u{e011}';
+    pub const SEARCH: char = '\u{e012}';
+    pub const GRID: char = '\u{e013}';
+    pub const LIST: char = '\u{e014}';
+    pub const OPTIONS: char = '\u{e015}';
+    pub const NEW_FOLDER: char = '\u{e016}';
+    pub const DRIVE: char = '\u{e017}';
+    pub const OFFLINE: char = '\u{e018}';
+    pub const UNPIN: char = '\u{e019}';
+    pub const PLUS: char = '\u{e01a}';
+    pub const WARNING: char = '\u{e01b}';
+    pub const PLACES: char = '\u{e01c}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {

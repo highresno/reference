@@ -327,28 +327,14 @@ impl App {
         let now = self.time();
         match a {
             New => self.go(Next::New),
-            Open => {
-                let dir = self.prefs.folders.first().cloned();
-                let mut d = rfd::FileDialog::new().add_filter("Reference board", &[store::EXTENSION]);
-                if let Some(dir) = dir {
-                    d = d.set_directory(dir);
-                }
-                if let Some(p) = d.pick_file() {
-                    self.go(Next::Open(p));
-                }
-            }
+            Open => self.ask_open(),
             Save => {
                 if !self.save() {
-                    self.chrome.ask_save(&self.doc, self.save_folders());
+                    self.ask_save();
                 }
             }
-            SaveAs => self.chrome.ask_save(&self.doc, self.save_folders()),
-            Import => {
-                if let Some(files) = rfd::FileDialog::new().pick_files() {
-                    let at = self.view.to_board(area, area.center());
-                    self.take_in(Incoming { files, ..Default::default() }, at);
-                }
-            }
+            SaveAs => self.ask_save(),
+            Import => self.ask_files(),
             Undo => {
                 if !self.doc.board.undo() {
                     self.say("Nothing to undo");
@@ -571,19 +557,9 @@ impl App {
             }
             Relink => {
                 let lost = self.doc.board.selected().filter_map(|i| self.doc.media(i)).find(|m| self.doc.store.missing(m));
-                let Some(m) = lost else {
-                    self.say("Nothing is missing");
-                    return;
-                };
-                if let Some(p) = rfd::FileDialog::new().set_file_name(&m.name).pick_file() {
-                    match self.doc.store.relink(&m.hash, &p) {
-                        Ok(()) => {
-                            self.doc.pictures.failed.remove(&m.hash);
-                            self.doc.players.retry(&m.hash);
-                            self.doc.board.edit(|_| {});
-                        }
-                        Err(e) => self.complain(e),
-                    }
+                match lost {
+                    Some(m) => self.ask_lost(&m),
+                    None => self.say("Nothing is missing"),
                 }
             }
             Panel => self.toggle_panel(area),

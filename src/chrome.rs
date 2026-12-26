@@ -3,7 +3,8 @@
 
 use crate::app::App;
 use crate::board::{ItemId, Unit};
-use crate::doc::{Doc, Next};
+use crate::doc::Next;
+use crate::files::Files;
 use crate::keymap::{Action, COMMANDS, Chord, Keymap, command};
 use crate::theme::{self, S1, S2, S3, S4, Tokens, icon};
 use egui::{
@@ -16,9 +17,6 @@ use std::sync::atomic::Ordering;
 pub mod label {
     pub const DROP: &str = "Drop or paste anything";
     pub const RECENT: &str = "Recent boards";
-    pub const SAVE_IN: &str = "Save in";
-    pub const OTHER_FOLDER: &str = "Other folder";
-    pub const SAVE: &str = "Save";
     pub const CANCEL: &str = "Cancel";
     pub const RENAME: &str = "Rename";
     pub const SEARCH_HINT: &str = "Search commands and media";
@@ -38,16 +36,13 @@ pub mod label {
     pub const BACK: &str = "Back";
     pub const COPYING: &str = "Copying";
     pub const PREPARING: &str = "Getting the files ready";
-    pub const PICK_FOLDER: &str = "Pick a folder";
     pub const NEVER_SAVED: &str = "Not saved yet";
     pub const RESET_KEYS: &str = "Reset all";
-    pub const KEEP_OLD: &str = "is already there. Save again to replace it";
 }
 
 enum Popup {
     Menu { at: Pos2, more: bool, new: bool },
     Search { text: String, pick: usize, new: bool },
-    Save { name: String, folder: Option<PathBuf>, folders: Vec<PathBuf>, warned: bool, new: bool },
     Name { text: String, new: bool },
     Keys { waiting: Option<&'static str>, taken: Option<Taken> },
     Opacity { at: Pos2, new: bool },
@@ -64,14 +59,18 @@ struct Taken {
 #[derive(Default)]
 pub struct Chrome {
     popup: Option<Popup>,
+    pub files: Files,
 }
 
 impl Chrome {
     pub fn modal(&self) -> bool {
-        self.popup.is_some()
+        self.popup.is_some() || self.files.open()
     }
     pub fn takes_keys(&self) -> bool {
-        self.popup.is_some()
+        self.modal()
+    }
+    pub fn close(&mut self) {
+        self.popup = None;
     }
     pub fn open_menu(&mut self, at: Pos2) {
         self.popup = Some(Popup::Menu { at, more: false, new: true });
@@ -98,30 +97,12 @@ impl Chrome {
     pub fn ask_opacity(&mut self, at: Pos2) {
         self.popup = Some(Popup::Opacity { at, new: true });
     }
-    /// `own` folders belong to what is on this board, `others` were used before.
-    pub fn ask_save(&mut self, doc: &Doc, (mut own, others): (Vec<PathBuf>, Vec<PathBuf>)) {
-        if let Some(d) = doc.path.as_ref().and_then(|p| p.parent()) {
-            own.retain(|f| f != d);
-            own.insert(0, d.into());
-        }
-        // never another customer's folder by itself: with nothing of this board's own, the user picks
-        let dull = [dirs::document_dir(), dirs::home_dir()];
-        let folder = own.first().or(others.first().filter(|o| others.len() == 1 && dull.iter().flatten().any(|d| d == *o))).cloned();
-        let folders: Vec<PathBuf> = own.into_iter().chain(others.into_iter().filter(|o| doc.path.as_ref().and_then(|p| p.parent()) != Some(o))).collect();
-        let name = match (&doc.path, &folder) {
-            (Some(_), _) => doc.name(),
-            // the board is named after the project it lies in
-            (None, Some(f)) if !dull.iter().flatten().any(|d| d == f) => format!("{} references", f.file_name().unwrap_or_default().to_string_lossy()).trim().to_string(),
-            _ => "References".into(),
-        };
-        self.popup = Some(Popup::Save { name, folder, folders, warned: false, new: true });
-    }
 }
 
 // ---------- shared widgets ----------
 
 /// The one icon button.
-fn icon_button(ui: &mut Ui, t: &Tokens, glyph: char, name: &str, key: &str, on: bool) -> Response {
+pub fn icon_button(ui: &mut Ui, t: &Tokens, glyph: char, name: &str, key: &str, on: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::CONTROL), Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     let fill = if r.is_pointer_button_down_on() || r.hovered() {
@@ -196,6 +177,24 @@ pub fn button(ui: &mut Ui, t: &Tokens, text: &str, primary: bool) -> Response {
     ui.add(egui::Button::new(RichText::new(text).font(theme::medium(theme::TEXT_MD)).color(colour)).fill(fill).min_size(vec2(72.0, theme::CONTROL)))
 }
 
+/// One of a few words beside each other, of which one is on.
+pub fn choice(ui: &mut Ui, t: &Tokens, text: &str, on: bool) -> bool {
+    let words = RichText::new(text).font(theme::sans(theme::TEXT_SM)).color(if on { t.accent } else { t.muted });
+    let fill = if on { t.accent.gamma_multiply(0.18) } else { Color32::TRANSPARENT };
+    ui.add(egui::Button::new(words).fill(fill).stroke(Stroke::NONE).min_size(vec2(0.0, 24.0))).clicked()
+}
+
+/// A picture inside a tile, whole. `tone` is how light it is when it is see-through.
+pub fn tile_picture(p: &egui::Painter, t: &Tokens, tile: Rect, id: egui::TextureId, size: Vec2, tone: Option<f32>, margin: f32) {
+    let s = size * ((tile.width() - margin) / size.x).min((tile.height() - margin) / size.y);
+    if tone.is_some_and(|tone| if t.dark { tone < 0.22 } else { tone > 0.85 }) {
+        p.rect_filled(tile, theme::RADIUS, t.plate);
+    }
+    let mut mesh = egui::Mesh::with_texture(id);
+    mesh.add_rect_with_uv(Rect::from_center_size(tile.center(), s), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    p.add(egui::Shape::mesh(mesh));
+}
+
 /// A switch. True = it was clicked.
 pub fn toggle(ui: &mut Ui, t: &Tokens, on: bool, name: &str) -> bool {
     let (r, response) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::click());
@@ -237,6 +236,7 @@ impl App {
         }
         self.path_ui(area, t);
         self.popups(area, t);
+        self.files_ui(area, t);
         self.toasts_ui(area, t);
         self.update_card(area, t);
         if self.drop_over {
@@ -544,70 +544,6 @@ impl App {
                         None => self.doc.board.edit_selected(|i| i.name.clone_from(&name)),
                     }
                     keep = false;
-                }
-                (r, new)
-            }
-            Popup::Save { name, folder, folders, warned, new } => {
-                let mut done = false;
-                let r = dialog(&ctx, area, t, 400.0, false, |ui| {
-                    ui.label(RichText::new(label::SAVE).font(theme::medium(theme::TEXT_LG)));
-                    let f = field(ui, name, "", f32::INFINITY);
-                    if *new {
-                        f.request_focus();
-                    }
-                    if f.changed() {
-                        *warned = false;
-                    }
-                    ui.add_space(S1);
-                    ui.label(RichText::new(label::SAVE_IN).font(theme::sans(theme::TEXT_SM)).color(t.muted));
-                    for f in folders.iter() {
-                        let on = folder.as_ref() == Some(f);
-                        let last = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
-                        let up = f.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                        let up = if up.chars().count() > 34 { format!("…{}", up.chars().skip(up.chars().count() - 33).collect::<String>()) } else { up };
-                        let r = row(ui, t, &last, &up, true, false).on_hover_text(f.display().to_string());
-                        if on {
-                            ui.painter().rect_stroke(r.rect, theme::RADIUS, Stroke::new(1.5, t.accent), StrokeKind::Inside);
-                        }
-                        if r.clicked() {
-                            *folder = Some(f.clone());
-                            *warned = false;
-                        }
-                    }
-                    if row(ui, t, label::OTHER_FOLDER, "", true, false).clicked() {
-                        let mut d = rfd::FileDialog::new();
-                        if let Some(f) = folder.as_ref() {
-                            d = d.set_directory(f);
-                        }
-                        if let Some(p) = d.pick_folder() {
-                            folders.retain(|f| *f != p);
-                            folders.insert(0, p.clone());
-                            *folder = Some(p);
-                        }
-                    }
-                    if *warned {
-                        ui.label(RichText::new(format!("{name} {}", label::KEEP_OLD)).font(theme::sans(theme::TEXT_SM)).color(t.danger));
-                    }
-                    ui.add_space(S2);
-                    ui.horizontal(|ui| {
-                        done = button(ui, t, label::SAVE, true).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                        keep = !button(ui, t, label::CANCEL, false).clicked();
-                    });
-                });
-                if done && folder.is_none() {
-                    *folder = rfd::FileDialog::new().set_title(label::PICK_FOLDER).pick_folder();
-                }
-                if done
-                    && let Some(f) = folder
-                    && !name.trim().is_empty()
-                {
-                    let path = f.join(format!("{}.{}", crate::paths::safe_name(name), crate::store::EXTENSION));
-                    if path.exists() && !*warned && self.doc.path.as_ref() != Some(&path) {
-                        *warned = true;
-                    } else {
-                        self.save_to(path);
-                        keep = false;
-                    }
                 }
                 (r, new)
             }
