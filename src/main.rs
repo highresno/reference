@@ -7,6 +7,7 @@ mod board;
 mod camera;
 mod canvas;
 mod chrome;
+mod cursor;
 mod doc;
 mod draw;
 mod export;

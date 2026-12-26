@@ -765,6 +765,8 @@ impl eframe::App for App {
         self.watch_out();
         self.watch_solo();
         self.doc.pictures.begin();
+        // stays until it is taken away, unlike the icon
+        self.ctx.set_cursor_image(None);
         self.canvas_ui(ui, area);
         self.chrome_ui(ui, area);
         self.fade_all(area);

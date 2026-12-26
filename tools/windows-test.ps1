@@ -14,6 +14,14 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [StructLayout(LayoutKind.Sequential)] struct CursorInfo { public int size, flags; public IntPtr handle; public Point at; }
+  [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CursorInfo i);
+  [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr module, IntPtr id);
+  // the pointer on the screen now: the number of the system's own, 0 for one a program drew, -1 for none
+  public static int Cursor() {
+    var i = new CursorInfo(); i.size = Marshal.SizeOf(typeof(CursorInfo)); if (!GetCursorInfo(ref i) || i.handle == IntPtr.Zero) return -1;
+    for (int id = 32512; id <= 32651; id++) if (LoadCursor(IntPtr.Zero, (IntPtr)id) == i.handle) return id; return 0;
+  }
   public static IntPtr At(int x, int y) { return GetAncestor(WindowFromPoint(new Point(x, y)), 2); }
   public static Color Pixel(int x, int y) {
     using (var i = new Bitmap(1, 1)) { using (var g = Graphics.FromImage(i)) g.CopyFromScreen(x, y, 0, 0, i.Size); return i.GetPixel(0, 0); }
@@ -128,6 +136,14 @@ function Done {
 function Near($a, $b) { [Math]::Abs($a - $b) -le 12 }
 Look 'solid' 1 'false'
 Expect ((Near $picture.R 255) -and $picture.G -lt 12 -and $ground.G -lt 60) 'solid at 100 %'
+# the pointer just outside a corner of the picture, and on its side
+[W]::Move(600, 360); Wait 1; [W]::Down(); Wait 0.2; [W]::Up(); Wait 1; $plain = [W]::Cursor()
+$x = 600; while ($x -gt 310 -and [W]::Pixel($x, 330).R -gt 200) { $x-- }
+$y = 360; while ($y -gt 90 -and [W]::Pixel(560, $y).R -gt 200) { $y-- }
+[W]::Move($x - 9, $y - 9); Wait 1; $turn = [W]::Cursor(); [Go]::Shot("$Out\see-turn.png")
+[W]::Move($x, 330); Wait 1; $side = [W]::Cursor()
+"corner at $x, ${y}: pointer on the picture $plain, outside the corner $turn, on the side $side"
+Expect ($plain -gt 0 -and $turn -eq 0 -and $side -eq 0) 'pointers of our own for turning and scaling'
 Done
 Look 'whole' 0.5 'false'
 Expect ((Near $picture.R 128) -and (Near $picture.G 128) -and $ground.G -gt 120) 'the whole window at 50 %'

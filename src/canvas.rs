@@ -7,6 +7,7 @@
 use crate::app::App;
 use crate::board::{Content, FolderId, Item, ItemId, Unit, rotate};
 use crate::camera::Pull;
+use crate::cursor::Cursors;
 use crate::handles::{Grip, Handles};
 use crate::keymap::{Action, of_number_pad};
 use crate::platform;
@@ -89,6 +90,7 @@ pub struct Canvas {
     /// The board's edge as drawn, on its way to where it belongs.
     pub edge: Option<Rect>,
     pub drawn: usize,
+    cursors: Cursors,
 }
 
 impl Canvas {
@@ -401,7 +403,7 @@ impl App {
                 let o = t.at(world, held, &others, REACH / self.view.now.zoom);
                 self.doc.board.put(&o.items);
                 if let Some((frame, grip)) = t.hold {
-                    self.ctx.set_cursor_icon(t.turned_frame().unwrap_or(frame).cursor(grip, true));
+                    self.point_with(t.turned_frame().unwrap_or(frame), grip, world, true);
                 }
                 // with the button held it is the pointer that points; with M it is where things end up
                 let at = if t.modal { self.doc.board.selection_bounds().map(|b| b.center()) } else { Some(world) };
@@ -523,7 +525,7 @@ impl App {
                 }
                 let grip = self.grip(area, p);
                 if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
-                    self.ctx.set_cursor_icon(frame.cursor(g, false));
+                    self.point_with(frame, g, world, false);
                 }
                 if !left {
                     return;
@@ -622,6 +624,13 @@ impl App {
     }
     fn grip(&self, area: Rect, p: Pos2) -> Option<Grip> {
         self.on_screen(area, self.selection_frame()?).grip(p, self.selection_turns())
+    }
+
+    /// The pointer over a grip or while it is held, for this frame.
+    fn point_with(&mut self, frame: Handles, grip: Grip, pointer: Pos2, held: bool) {
+        let (arrow, to) = frame.arrow(grip, pointer, held);
+        let image = self.canvas.cursors.get(arrow, to, self.ctx.pixels_per_point());
+        self.ctx.set_cursor_image(image);
     }
 
     // ---------- crop ----------

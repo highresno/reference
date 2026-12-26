@@ -1,8 +1,9 @@
 //! The frame around what is selected: a thin line, whose points come forward near the pointer.
 
 use crate::board::rotate;
+use crate::cursor::Arrow;
 use crate::theme::Tokens;
-use egui::{CursorIcon, Painter, Pos2, Shape, Stroke, Vec2, vec2};
+use egui::{Painter, Pos2, Shape, Stroke, Vec2, vec2};
 
 /// How near a point or a side the pointer takes hold of it.
 const POINT: f32 = 11.0;
@@ -96,18 +97,12 @@ impl Handles {
         POINTS[..4].iter().find(|s| turns && self.has(**s) && outside(s)).map(|s| Grip::Turn(*s))
     }
 
-    /// The pointer over a grip, or while it is held.
-    pub fn cursor(&self, grip: Grip, held: bool) -> CursorIcon {
+    /// The pointer over a grip, and where it points. While a turn is held it follows `pointer` around the middle.
+    pub fn arrow(&self, grip: Grip, pointer: Pos2, held: bool) -> (Arrow, f32) {
         match grip {
-            Grip::Turn(_) if held => CursorIcon::Grabbing,
-            Grip::Turn(_) => CursorIcon::Grab,
-            // the nearest of the four arrows there are
-            Grip::Scale(s) => match ((s.angle().to_degrees() + self.turned) / 45.0).round().rem_euclid(4.0) as i32 {
-                0 => CursorIcon::ResizeHorizontal,
-                1 => CursorIcon::ResizeNwSe,
-                2 => CursorIcon::ResizeVertical,
-                _ => CursorIcon::ResizeNeSw,
-            },
+            Grip::Turn(_) if held => (Arrow::Turn, (pointer - self.middle).angle().to_degrees()),
+            Grip::Turn(s) => (Arrow::Turn, s.angle().to_degrees() + self.turned),
+            Grip::Scale(s) => (Arrow::Scale, s.angle().to_degrees() + self.turned),
         }
     }
 
@@ -195,9 +190,9 @@ mod tests {
 
     #[test]
     fn the_arrow_follows_the_turn() {
-        let right = Grip::Scale(vec2(1.0, 0.0));
-        assert_eq!(frame(300.0, 200.0, 0.0).cursor(right, false), CursorIcon::ResizeHorizontal);
-        assert_eq!(frame(300.0, 200.0, 90.0).cursor(right, false), CursorIcon::ResizeVertical);
-        assert_eq!(frame(300.0, 200.0, 0.0).cursor(Grip::Scale(vec2(-1.0, 1.0)), false), CursorIcon::ResizeNeSw);
+        let (f, corner) = (frame(300.0, 200.0, 90.0), Grip::Turn(vec2(1.0, 1.0)));
+        assert_eq!(f.arrow(Grip::Scale(vec2(1.0, 0.0)), f.middle, false), (Arrow::Scale, 90.0));
+        assert_eq!(f.arrow(corner, f.middle, false), (Arrow::Turn, 135.0));
+        assert_eq!(f.arrow(corner, f.middle - vec2(0.0, 50.0), true), (Arrow::Turn, -90.0));
     }
 }
