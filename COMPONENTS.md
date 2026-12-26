@@ -14,6 +14,8 @@
 | Short message | `App::say`, `App::complain` | src/app.rs |
 | Colours, sizes, fonts, icons | `Tokens` and constants | src/theme.rs |
 | Move, scale, rotate | `Transform` | src/transform.rs |
+| Frame around the selection | `Handles` | src/handles.rs |
+| Round point to take hold of | `dot` | src/handles.rs |
 | A folder seen from outside | `App::draw_tile` | src/folderview.rs |
 | Something on a canvas, also one seen from outside | `App::draw_unit` | src/folderview.rs |
 | Ground behind the things on a canvas | `App::draw_plate` | src/folderview.rs |

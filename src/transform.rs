@@ -1,6 +1,7 @@
 //! Move, scale and rotate what is selected: with the mouse, or like Create and Blender with M, S and R.
 
 use crate::board::{Item, rotate};
+use crate::handles::{Grip, Handles, is_side};
 use egui::{Pos2, Rect, Vec2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,15 +27,25 @@ pub struct Transform {
     bounds: Rect,
     /// Fixed point for scaling and rotating.
     pub pivot: Pos2,
-    centre: Pos2,
+    /// Taken by the frame: how it was, and where it was taken.
+    pub hold: Option<(Handles, Grip)>,
+    /// The picture that is cropped instead of scaled right now.
+    pub cropping: Option<u64>,
     from: Pos2,
     /// Started while the pointer was elsewhere: it counts from where the pointer comes in.
     pub waiting: bool,
     pub axis: Option<Axis>,
     pub typed: String,
     turned: f32,
+    /// Degrees it is turned now, with the steps of Ctrl.
+    by: f32,
     last_angle: Option<f32>,
 }
+
+/// On the board.
+const LEAST_SIZE: f32 = 4.0;
+/// Part of the picture that is always left.
+const LEAST_CROP: f32 = 0.01;
 
 fn axis_of_number(a: Option<Axis>) -> &'static str {
     if a == Some(Axis::Y) { "Y" } else { "X" }
@@ -57,13 +68,14 @@ pub struct Outcome {
 
 impl Transform {
     /// `bounds` is what is seen of the items: with a folder there is a frame around them.
-    pub fn new(kind: Kind, modal: bool, items: Vec<Arc<Item>>, bounds: Option<Rect>, from: Pos2, pivot: Option<Pos2>) -> Option<Self> {
+    pub fn new(kind: Kind, modal: bool, items: Vec<Arc<Item>>, bounds: Option<Rect>, from: Pos2, hold: Option<(Handles, Grip)>) -> Option<Self> {
         let bounds = bounds.or_else(|| crate::board::union(items.iter().map(|i| i.bounds())))?;
         Some(Self {
             kind,
             modal,
-            pivot: pivot.unwrap_or(bounds.center()),
-            centre: bounds.center(),
+            pivot: bounds.center(),
+            hold,
+            cropping: None,
             bounds,
             start: items.into_iter().map(|i| (i.id, i)).collect(),
             from,
@@ -71,6 +83,7 @@ impl Transform {
             axis: None,
             typed: String::new(),
             turned: 0.0,
+            by: 0.0,
             last_angle: None,
         })
     }
@@ -84,6 +97,11 @@ impl Transform {
     pub fn taken_at(&self) -> Pos2 {
         self.from
     }
+    /// The frame around everything while it is turned by its arc.
+    pub fn turned_frame(&self) -> Option<Handles> {
+        let (frame, _) = self.hold.filter(|_| self.kind == Kind::Rotate)?;
+        Some(Handles { turned: frame.turned + self.by, ..frame })
+    }
     pub fn number(&self) -> Option<f32> {
         self.typed.parse().ok()
     }
@@ -93,6 +111,9 @@ impl Transform {
         let number = self.number();
         let p = if self.waiting { self.from } else { p };
         let mut out = Outcome::default();
+        if let (Kind::Scale, Some((frame, Grip::Scale(point)))) = (self.kind, self.hold) {
+            return self.pull(frame, point, p, held);
+        }
         match self.kind {
             Kind::Move => {
                 let mut d = p - self.from;
@@ -121,9 +142,9 @@ impl Transform {
                 out.label = format!("X {:.0}  Y {:.0}", d.x, d.y);
             }
             Kind::Scale => {
-                let pivot = if held.alt && !self.modal { self.centre } else { self.pivot };
+                let pivot = self.pivot;
                 let (a, b) = (self.from - pivot, p - pivot);
-                let mut k = if self.modal { b.length() / a.length().max(1e-3) } else { b.dot(a) / a.length_sq().max(1e-6) };
+                let mut k = b.length() / a.length().max(1e-3);
                 if held.ctrl {
                     k = (k * 20.0).round() / 20.0;
                 }
@@ -169,6 +190,7 @@ impl Transform {
                     let base = single.unwrap_or(0.0);
                     a = ((base + a) / 15.0).round() * 15.0 - base;
                 }
+                self.by = a;
                 for i in self.start.values() {
                     let mut n = (**i).clone();
                     n.rot = (i.rot + a + 180.0).rem_euclid(360.0) - 180.0;
@@ -185,6 +207,55 @@ impl Transform {
                 (Kind::Move, a) => format!("{a} {}_", self.typed),
             };
         }
+        out
+    }
+
+    /// A corner or a side follows the pointer. The opposite one stands still, with Alt the middle does.
+    /// Ctrl crops one picture, Shift stretches from a side.
+    fn pull(&mut self, frame: Handles, point: Vec2, p: Pos2, held: Held) -> Outcome {
+        let mut out = Outcome::default();
+        let moved = rotate(p - self.from, -frame.turned);
+        self.pivot = if held.alt { frame.middle } else { frame.at(-point) };
+        let one = self.start.len() == 1;
+        let pictures = self.start.values().all(|i| i.media().is_some());
+        self.cropping = None;
+        if held.ctrl
+            && one
+            && pictures
+            && let Some(i) = self.start.values().next()
+        {
+            let mut n = (**i).clone();
+            set_crop(&mut n, pulled_crop(i, point, moved, held.alt));
+            out.label = format!("Crop {:.0} × {:.0}%", (n.crop[2] - n.crop[0]) * 100.0, (n.crop[3] - n.crop[1]) * 100.0);
+            self.cropping = Some(n.id);
+            out.items.insert(n.id, n);
+            return out;
+        }
+        let arm = point * frame.half * if held.alt { 1.0 } else { 2.0 };
+        let k = (arm + moved).dot(arm) / arm.length_sq().max(1e-6);
+        // never through the anchor: that would mirror it
+        let least = (LEAST_SIZE / (frame.half.max_elem() * 2.0).max(1e-3)).min(1.0);
+        let k = if k.is_finite() { k.clamp(least, 1000.0) } else { 1.0 };
+        let axis = self.axis.or(match (held.shift && pictures && is_side(point), point.x != 0.0) {
+            (false, _) => None,
+            (_, true) => Some(Axis::X),
+            _ => Some(Axis::Y),
+        });
+        let by = match axis {
+            None => vec2(k, k),
+            Some(Axis::X) => vec2(k, 1.0),
+            Some(Axis::Y) => vec2(1.0, k),
+        };
+        for i in self.start.values() {
+            let mut n = (**i).clone();
+            // one that lies on its side among several is stretched the other way
+            let across = !one && i.rot.to_radians().sin().abs() > 0.7;
+            n.sx *= if across { by.y } else { by.x };
+            n.sy *= if across { by.x } else { by.y };
+            n.set_centre(self.pivot + rotate(rotate(i.centre() - self.pivot, -frame.turned) * by, frame.turned));
+            out.items.insert(n.id, n);
+        }
+        out.label = format!("{:.0}%", k * 100.0);
         out
     }
 
@@ -228,6 +299,34 @@ impl Transform {
     }
 }
 
+/// The crop when a corner or side is moved, seen from the picture. With `both` the opposite side follows.
+fn pulled_crop(i: &Item, point: Vec2, moved: Vec2, both: bool) -> [f32; 4] {
+    let mut c = i.crop;
+    // a mirrored picture has its left side on the right
+    for (k, side, by) in [(0, point.x * i.sx.signum(), moved.x / (i.w * i.sx)), (1, point.y * i.sy.signum(), moved.y / (i.h * i.sy))] {
+        if side == 0.0 {
+            continue;
+        }
+        let (before, after) = (c[k], 1.0 - c[k + 2]);
+        let least = ((LEAST_CROP - (c[k + 2] - c[k])) / if both { 2.0 } else { 1.0 }).min(0.0);
+        let room = if both {
+            before.min(after)
+        } else if side > 0.0 {
+            after
+        } else {
+            before
+        };
+        let out = (side * by).clamp(least, room.max(0.0));
+        if both || side < 0.0 {
+            c[k] -= out;
+        }
+        if both || side > 0.0 {
+            c[k + 2] += out;
+        }
+    }
+    c
+}
+
 /// Change the crop without the picture moving on the board.
 pub fn set_crop(item: &mut Item, crop: [f32; 4]) {
     let middle = |c: [f32; 4]| vec2(((c[0] + c[2]) / 2.0 - 0.5) * item.w * item.sx, ((c[1] + c[3]) / 2.0 - 0.5) * item.h * item.sy);
@@ -242,26 +341,88 @@ mod tests {
     use crate::board::test_item;
     use egui::pos2;
 
-    fn go(kind: Kind, modal: bool, items: Vec<Item>, from: Pos2, to: Pos2, pivot: Option<Pos2>, typed: &str, held: Held) -> HashMap<u64, Item> {
-        let mut t = Transform::new(kind, modal, items.into_iter().map(Arc::new).collect(), None, from, pivot).unwrap();
+    fn go(kind: Kind, modal: bool, items: Vec<Item>, from: Pos2, to: Pos2, typed: &str, held: Held) -> HashMap<u64, Item> {
+        let mut t = Transform::new(kind, modal, items.into_iter().map(Arc::new).collect(), None, from, None).unwrap();
         t.typed = typed.into();
         t.at(to, held, &[Rect::from_min_max(pos2(200.0, -25.0), pos2(300.0, 25.0))], 10.0).items
     }
 
+    /// Pull a point of the frame around a 100 x 50 picture, turned and maybe mirrored.
+    fn pull(point: Vec2, by: Vec2, held: Held, rot: f32, sx: f32) -> (Handles, Item) {
+        let mut i = test_item(1, 10.0, 0.0);
+        (i.rot, i.sx) = (rot, sx);
+        let frame = Handles::new(i.corners());
+        let from = frame.at(point);
+        let mut t = Transform::new(Kind::Scale, false, vec![Arc::new(i)], None, from, Some((frame, Grip::Scale(point)))).unwrap();
+        (frame, t.at(from + rotate(by, rot), held, &[], 1.0).items.remove(&1).unwrap())
+    }
+    const POINTS: [Vec2; 8] = [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(0.0, -1.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0)];
+
     #[test]
-    fn a_corner_scales_around_the_opposite_one() {
-        let i = &go(Kind::Scale, false, vec![test_item(1, 0.0, 0.0)], pos2(50.0, 25.0), pos2(150.0, 75.0), Some(pos2(-50.0, -25.0)), "", Held::default())[&1];
-        assert!((i.sx - 2.0).abs() < 1e-4);
-        assert!((i.bounds().min - pos2(-50.0, -25.0)).length() < 1e-3);
+    fn a_point_scales_from_the_opposite_one_and_with_alt_from_the_middle() {
+        for point in POINTS {
+            for rot in [0.0, 35.0] {
+                for alt in [false, true] {
+                    let (before, i) = pull(point, point * vec2(50.0, 25.0), Held { alt, ..Default::default() }, rot, 1.0);
+                    let after = Handles::new(i.corners());
+                    let k = if alt { 2.0 } else { 1.5 };
+                    assert!((i.sx - k).abs() < 1e-3 && (i.sy - k).abs() < 1e-3, "{point} {alt} {}", i.sx);
+                    let still = if alt { Vec2::ZERO } else { -point };
+                    assert!((before.at(still) - after.at(still)).length() < 1e-2, "{point} {alt}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shift_stretches_from_a_side_only() {
+        let shift = Held { shift: true, ..Default::default() };
+        let (_, i) = pull(vec2(1.0, 0.0), vec2(50.0, 0.0), shift, 35.0, 1.0);
+        assert!((i.sx - 1.5).abs() < 1e-3 && i.sy == 1.0);
+        let (_, i) = pull(vec2(1.0, 1.0), vec2(50.0, 25.0), shift, 0.0, 1.0);
+        assert_eq!(i.sx, i.sy);
+    }
+
+    #[test]
+    fn ctrl_crops_and_the_rest_of_the_picture_stands_still() {
+        let whole = |i: &Item| {
+            let mut i = i.clone();
+            set_crop(&mut i, crate::board::FULL_CROP);
+            i.centre()
+        };
+        for point in POINTS {
+            for (rot, sx) in [(0.0, 1.0), (35.0, 1.0), (0.0, -1.0)] {
+                for alt in [false, true] {
+                    let (before, i) = pull(point, -point * vec2(20.0, 10.0), Held { ctrl: true, alt, ..Default::default() }, rot, sx);
+                    let after = Handles::new(i.corners());
+                    assert!((whole(&i) - pos2(10.0, 0.0)).length() < 1e-2);
+                    assert_eq!((i.sx, i.sy), (sx, 1.0));
+                    let left = if alt { 0.6 } else { 0.8 };
+                    let part = |side: f32| if side == 0.0 { 1.0 } else { left };
+                    assert!((after.half - before.half * vec2(part(point.x), part(point.y))).length() < 1e-2, "{point} {alt}");
+                    let still = if alt { Vec2::ZERO } else { -point };
+                    assert!((before.at(still) - after.at(still)).length() < 1e-2, "{point} {alt} {sx}");
+                }
+            }
+        }
+        // no further out than the picture goes
+        let (_, i) = pull(vec2(1.0, 1.0), vec2(50.0, 50.0), Held { ctrl: true, ..Default::default() }, 0.0, 1.0);
+        assert_eq!(i.crop, crate::board::FULL_CROP);
+    }
+
+    #[test]
+    fn pulling_past_the_anchor_neither_mirrors_nor_loses_it() {
+        let (_, i) = pull(vec2(1.0, 0.0), vec2(-500.0, 0.0), Held::default(), 0.0, 1.0);
+        assert!(i.sx > 0.0 && i.half().x * 2.0 > 3.9);
     }
 
     #[test]
     fn typed_values_win_over_the_pointer() {
-        let i = &go(Kind::Rotate, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(0.0, 1.0), None, "45", Held::default())[&1];
+        let i = &go(Kind::Rotate, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(0.0, 1.0), "45", Held::default())[&1];
         assert_eq!(i.rot, 45.0);
-        let i = &go(Kind::Scale, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(9.0, 1.0), None, "50", Held::default())[&1];
+        let i = &go(Kind::Scale, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(9.0, 1.0), "50", Held::default())[&1];
         assert_eq!(i.sx, 0.5);
-        let i = &go(Kind::Scale, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(9.0, 1.0), None, "-100", Held::default())[&1];
+        let i = &go(Kind::Scale, true, vec![test_item(1, 0.0, 0.0)], pos2(1.0, 0.0), pos2(9.0, 1.0), "-100", Held::default())[&1];
         assert_eq!((i.sx, i.sy), (-1.0, -1.0));
     }
 
@@ -277,7 +438,7 @@ mod tests {
     #[test]
     fn ctrl_snaps_to_the_neighbour() {
         // 100 wide, its right edge ends 3 from the neighbour's left edge
-        let i = &go(Kind::Move, false, vec![test_item(1, 0.0, 0.0)], pos2(0.0, 0.0), pos2(147.0, 2.0), None, "", Held { ctrl: true, ..Default::default() })[&1];
+        let i = &go(Kind::Move, false, vec![test_item(1, 0.0, 0.0)], pos2(0.0, 0.0), pos2(147.0, 2.0), "", Held { ctrl: true, ..Default::default() })[&1];
         assert_eq!((i.x, i.y), (150.0, 0.0));
     }
 

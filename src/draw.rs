@@ -2,11 +2,12 @@
 
 use crate::app::App;
 use crate::board::{Item, ItemId, Lens, Media, MediaKind, Unit, rotate};
-use crate::canvas::{Gesture, TINY};
+use crate::canvas::Gesture;
 use crate::folderview::{Frame, faded};
+use crate::handles::{Handles, dot};
 use crate::theme::{self, Tokens, icon};
 use crate::transform::{Axis, Kind, set_crop};
-use egui::{Align2, Color32, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Align2, Color32, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use std::sync::Arc;
 
 /// Air between the outermost item and the edge of the board.
@@ -24,7 +25,11 @@ impl App {
         self.draw_board(&painter, f);
         self.fade(&painter, area, self.fades().ground);
 
-        let cropping = if let Gesture::Crop { id, .. } = self.canvas.gesture { Some(id) } else { None };
+        let cropping = match &self.canvas.gesture {
+            Gesture::Crop { id, .. } => Some(*id),
+            Gesture::Transform(tr) => tr.cropping,
+            _ => None,
+        };
         // on its way to another folder it is seen above everything, also where it would lie below
         let lifted = self.canvas.drop_to.is_some();
         let here = self.doc.board.on(self.doc.board.at()).to_vec();
@@ -122,12 +127,12 @@ impl App {
             painter.add(Shape::closed_line(c.to_vec(), Stroke::new(width + 2.0, t.halo)));
             painter.add(Shape::closed_line(c.to_vec(), Stroke::new(width, colour)));
         };
-        if let Some(i) = cropping.and_then(|id| self.doc.board.get(id)) {
+        if let Some(i) = cropping.filter(|_| matches!(self.canvas.gesture, Gesture::Crop { .. })).and_then(|id| self.doc.board.get(id)) {
             let c = screen(i.corners());
             outline(c, 1.5, t.accent);
             for n in 0..4 {
                 for p in [c[n], c[n] + (c[(n + 1) % 4] - c[n]) / 2.0] {
-                    painter.rect(Rect::from_center_size(p, Vec2::splat(8.0)), 1.0, t.accent, Stroke::new(1.0, t.on_accent), StrokeKind::Outside);
+                    dot(painter, p, 5.0, 1.0, false, t);
                 }
             }
             return;
@@ -149,27 +154,32 @@ impl App {
             outline(screen(c), 2.0, t.accent);
         }
         let units = self.doc.board.selected_units();
-        let many = units.len() > 1;
-        for u in units {
-            if let Unit::Item(i) = u
-                && !self.shown(i)
-            {
-                continue;
-            }
-            if let Some(c) = self.outline_of(u) {
-                outline(screen(c), if many { 1.0 } else { 1.5 }, t.accent);
+        if units.len() > 1 {
+            for c in units.into_iter().filter(|u| self.unit_shown(*u)).filter_map(|u| self.outline_of(u)) {
+                outline(screen(c), 1.0, t.accent.gamma_multiply(0.6));
             }
         }
+        let frame = match &self.canvas.gesture {
+            Gesture::Transform(tr) if tr.kind == Kind::Rotate && tr.start.len() > 1 => tr.turned_frame(),
+            _ => self.selection_frame(),
+        };
+        let frame: Option<Handles> = frame.map(|f| self.on_screen(area, f));
+        if let Some(f) = frame {
+            f.draw_line(painter, t);
+        }
+        if let Gesture::Transform(tr) = &self.canvas.gesture
+            && tr.kind == Kind::Scale
+            && tr.hold.is_some()
+            && tr.cropping.is_none()
+        {
+            dot(painter, self.view.to_screen(area, tr.pivot), 3.5, 1.0, true, t); // this one stands still
+        }
         if still || matches!(self.canvas.gesture, Gesture::Scrub { .. }) {
-            if let Some(c) = self.selection_corners().map(screen)
-                && (c[0] - c[1]).length().min((c[1] - c[2]).length()) >= TINY
+            if still
+                && over
+                && let (Some(f), Some(p)) = (frame, self.ctx.pointer_latest_pos())
             {
-                if many {
-                    painter.add(Shape::closed_line(c.to_vec(), Stroke::new(1.0, t.accent)));
-                }
-                for p in c {
-                    painter.rect(Rect::from_center_size(p, Vec2::splat(8.0)), 1.0, t.accent, Stroke::new(1.0, t.on_accent), StrokeKind::Outside);
-                }
+                f.draw_points(painter, p, self.selection_turns(), t);
             }
             if let Some((hash, r)) = self.scrub_bar(area)
                 && let Some(m) = self.doc.store.media(&hash)

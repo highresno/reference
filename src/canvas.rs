@@ -7,6 +7,7 @@
 use crate::app::App;
 use crate::board::{Content, FolderId, Item, ItemId, Unit, rotate};
 use crate::camera::Pull;
+use crate::handles::{Grip, Handles};
 use crate::keymap::{Action, of_number_pad};
 use crate::platform;
 use crate::transform::{Axis, Held, Kind, Transform, set_crop};
@@ -14,12 +15,7 @@ use egui::{CursorIcon, Key, PointerButton, Pos2, Rect, Sense, Vec2, ViewportComm
 use std::collections::HashSet;
 use std::sync::Arc;
 
-const HANDLE: f32 = 9.0;
 const REACH: f32 = 8.0;
-/// Outside a corner, for turning.
-const TURN: f32 = 24.0;
-/// Too small on screen for handles.
-pub const TINY: f32 = 36.0;
 const DRAG_START: f32 = 4.0;
 const SCRUB: f32 = 22.0;
 const WINDOW_EDGE: f32 = 5.0;
@@ -32,6 +28,8 @@ pub enum Gesture {
     Press {
         at: Pos2,
         item: Option<Unit>,
+        /// What it has hold of on the frame around the selection.
+        grip: Option<Grip>,
         add: bool,
     },
     Box {
@@ -104,13 +102,6 @@ impl Canvas {
     pub fn edit_note(&mut self, id: ItemId, text: String) {
         self.note = Some((id, text, true));
     }
-}
-
-#[derive(Clone, Copy)]
-enum Grip {
-    /// Pivot on the board.
-    Corner(Pos2),
-    Turn,
 }
 
 impl App {
@@ -400,6 +391,9 @@ impl App {
                 }
                 let o = t.at(world, held, &others, REACH / self.view.now.zoom);
                 self.doc.board.put(&o.items);
+                if let Some((frame, grip)) = t.hold {
+                    self.ctx.set_cursor_icon(t.turned_frame().unwrap_or(frame).cursor(grip, true));
+                }
                 // with the button held it is the pointer that points; with M it is where things end up
                 let at = if t.modal { self.doc.board.selection_bounds().map(|b| b.center()) } else { Some(world) };
                 let aims = t.kind == Kind::Move && t.number().is_none() && !t.waiting;
@@ -440,9 +434,11 @@ impl App {
                     self.canvas.gesture = Gesture::Box { from, before };
                 }
             }
-            Gesture::Press { at, item, add } => {
+            Gesture::Press { at, item, grip, add } => {
                 if left_up || !down {
-                    if item.is_some() || !add {
+                    // a click on a point of the frame leaves the selection as it is
+                    let on_frame = matches!(grip, Some(Grip::Scale(_))) && item.is_none_or(|u| self.is_picked(u));
+                    if !on_frame && (item.is_some() || !add) {
                         self.pick(item, add);
                     }
                     if double {
@@ -450,7 +446,14 @@ impl App {
                     }
                 } else if (p - at).length() > DRAG_START {
                     let from = self.view.to_board(area, at);
-                    if let Some(unit) = item {
+                    if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
+                        let kind = if matches!(g, Grip::Turn(_)) { Kind::Rotate } else { Kind::Scale };
+                        let items = self.doc.board.in_hand();
+                        self.doc.board.begin();
+                        if let Some(t) = Transform::new(kind, false, items, self.doc.board.selection_bounds(), from, Some((frame, g))) {
+                            self.canvas.gesture = Gesture::Transform(t);
+                        }
+                    } else if let Some(unit) = item {
                         // Ctrl held for snapping does not pick up what was selected before
                         if !self.is_picked(unit) {
                             self.pick(Some(unit), false);
@@ -464,7 +467,7 @@ impl App {
                         self.canvas.gesture = Gesture::Box { from, before: if add { self.doc.board.selection.clone() } else { HashSet::new() } };
                     }
                 } else {
-                    self.canvas.gesture = Gesture::Press { at, item, add };
+                    self.canvas.gesture = Gesture::Press { at, item, grip, add };
                 }
             }
             Gesture::Right { at, screen, window, moved } => {
@@ -510,14 +513,8 @@ impl App {
                     self.finish_note();
                 }
                 let grip = self.grip(area, p);
-                match grip {
-                    Some(Grip::Corner(_)) => self.ctx.set_cursor_icon(if (p - self.selection_middle(area)).x * (p - self.selection_middle(area)).y > 0.0 {
-                        CursorIcon::ResizeNwSe
-                    } else {
-                        CursorIcon::ResizeNeSw
-                    }),
-                    Some(Grip::Turn) => self.ctx.set_cursor_icon(CursorIcon::Alias),
-                    None => {}
+                if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
+                    self.ctx.set_cursor_icon(frame.cursor(g, false));
                 }
                 if !left {
                     return;
@@ -529,19 +526,7 @@ impl App {
                     self.canvas.gesture = Gesture::Scrub { hash, was_playing };
                     return;
                 }
-                if let Some(g) = grip {
-                    let (kind, pivot) = match g {
-                        Grip::Corner(c) => (Kind::Scale, Some(c)),
-                        Grip::Turn => (Kind::Rotate, None),
-                    };
-                    let items = self.doc.board.in_hand();
-                    self.doc.board.begin();
-                    if let Some(t) = Transform::new(kind, false, items, self.doc.board.selection_bounds(), world, pivot) {
-                        self.canvas.gesture = Gesture::Transform(t);
-                    }
-                    return;
-                }
-                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, add: held.ctrl };
+                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, grip, add: held.ctrl };
             }
         }
     }
@@ -611,35 +596,23 @@ impl App {
 
     // ---------- handles ----------
 
-    /// Corners of the selection on the board: turned with a single item, straight around several.
-    pub fn selection_corners(&self) -> Option<[Pos2; 4]> {
-        match self.doc.board.selected_units()[..] {
-            [one] => self.outline_of(one),
+    /// Around the selection on the board: turned with a single item, straight around several.
+    pub fn selection_frame(&self) -> Option<Handles> {
+        let corners = match self.doc.board.selected_units()[..] {
+            [one] => self.outline_of(one).filter(|_| self.unit_shown(one)),
             _ => self.doc.board.selection_bounds().map(|b| [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]),
-        }
+        };
+        corners.map(Handles::new)
     }
-    fn selection_middle(&self, area: Rect) -> Pos2 {
-        self.doc.board.selection_bounds().map_or(area.center(), |b| self.view.to_screen(area, b.center()))
+    /// A folder alone is never turned.
+    pub fn selection_turns(&self) -> bool {
+        !matches!(self.doc.board.selected_units()[..], [Unit::Folder(_)])
+    }
+    pub fn on_screen(&self, area: Rect, frame: Handles) -> Handles {
+        Handles { middle: self.view.to_screen(area, frame.middle), half: frame.half * self.view.now.zoom, ..frame }
     }
     fn grip(&self, area: Rect, p: Pos2) -> Option<Grip> {
-        let corners = self.selection_corners()?;
-        let s = corners.map(|c| self.view.to_screen(area, c));
-        if (s[0] - s[1]).length().min((s[1] - s[2]).length()) < TINY {
-            return None;
-        }
-        for i in 0..4 {
-            if (p - s[i]).length() <= HANDLE {
-                return Some(Grip::Corner(corners[(i + 2) % 4]));
-            }
-        }
-        let middle = s[0] + (s[2] - s[0]) / 2.0;
-        let outside = |i: usize| {
-            // beyond the corner along both edges
-            let (a, b) = ((s[i] - s[(i + 1) % 4]).normalized(), (s[i] - s[(i + 3) % 4]).normalized());
-            let d = p - s[i];
-            d.dot(a) > -4.0 && d.dot(b) > -4.0 && d.length() <= TURN && (p - middle).length() > (s[i] - middle).length()
-        };
-        (0..4).any(outside).then_some(Grip::Turn)
+        self.on_screen(area, self.selection_frame()?).grip(p, self.selection_turns())
     }
 
     // ---------- crop ----------
