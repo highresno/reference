@@ -13,6 +13,7 @@ pub const GAP: f32 = 16.0;
 const HISTORY_LIMIT: usize = 300;
 
 mod folders;
+mod ties;
 pub use folders::{Folder, FolderId, Folders, Frame, Unit};
 
 pub type ItemId = u64;
@@ -83,6 +84,9 @@ pub struct Item {
     /// The folder it lies in, 0 = none.
     #[serde(default)]
     pub group: FolderId,
+    /// The group it is in, 0 = none.
+    #[serde(default)]
+    pub tie: ties::Tie,
 }
 
 pub const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -171,9 +175,9 @@ impl Board {
     pub fn new(items: Vec<Item>) -> Self {
         Self::load(items, vec![])
     }
-    pub fn load(items: Vec<Item>, mut folders: Vec<Folder>) -> Self {
-        folders::name_the_nameless(&items, &mut folders);
-        let next_id = items.iter().map(|i| i.id.max(i.group)).chain(folders.iter().map(|f| f.id)).max().unwrap_or(0) + 1;
+    pub fn load(mut items: Vec<Item>, folders: Vec<Folder>) -> Self {
+        folders::groups_of_old(&mut items, &folders);
+        let next_id = items.iter().map(|i| i.id.max(i.group).max(i.tie)).chain(folders.iter().map(|f| f.id.max(f.tie))).max().unwrap_or(0) + 1;
         let mut b = Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), folders: Arc::new(folders), next_id, ..Default::default() };
         folders::tidy(&mut b.items, &mut b.folders);
         b.refresh();
@@ -342,7 +346,7 @@ impl Board {
         });
     }
     pub fn select(&mut self, id: Option<ItemId>, toggle: bool) {
-        let ids: Vec<ItemId> = id.into_iter().collect();
+        let ids = self.with_group(id.into_iter().collect());
         self.picked = None;
         if toggle {
             let remove = ids.iter().all(|i| self.selection.contains(i));
@@ -354,7 +358,7 @@ impl Board {
                 }
             }
         } else {
-            self.selection = ids.into_iter().collect();
+            self.selection = ids;
         }
     }
 
@@ -450,7 +454,7 @@ pub fn layout_rows(items: &mut [Item], centre: Pos2) {
 
 #[cfg(test)]
 pub fn test_item(id: ItemId, x: f32, y: f32) -> Item {
-    Item { id, content: Content::Media("x".into()), name: String::new(), x, y, w: 100.0, h: 50.0, sx: 1.0, sy: 1.0, rot: 0.0, crop: FULL_CROP, group: 0 }
+    Item { id, content: Content::Media("x".into()), name: String::new(), x, y, w: 100.0, h: 50.0, sx: 1.0, sy: 1.0, rot: 0.0, crop: FULL_CROP, group: 0, tie: 0 }
 }
 
 #[cfg(test)]

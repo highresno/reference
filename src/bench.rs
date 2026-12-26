@@ -149,7 +149,7 @@ impl App {
                 self.clipboard_check(&mut b);
                 // stays for the saved board
                 self.doc.board.selection = self.doc.board.items().iter().take(3).map(|i| i.id).collect();
-                self.run(Action::Group, area);
+                self.run(Action::Fold, area);
                 let one = self.doc.board.selected_folder();
                 b.expect(one.is_some_and(|f| self.doc.board.members(f).len() == 3), "three items in a folder");
                 b.next();

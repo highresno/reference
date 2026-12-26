@@ -1,6 +1,7 @@
 //! Folders on the board: a frame around some items with a name on it, that can be closed to a small one.
 //! A folder has no place or size of its own. Both follow from what lies in it.
 
+use super::ties::Tie;
 use super::{Board, GAP, Item, ItemId, Items, union};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,9 @@ pub struct Folder {
     pub parent: FolderId,
     #[serde(default)]
     pub closed: bool,
+    /// The group it is in, 0 = none.
+    #[serde(default)]
+    pub tie: Tie,
 }
 
 pub type Folders = Arc<Vec<Folder>>;
@@ -115,12 +119,11 @@ pub(super) fn tidy(items: &mut Items, folders: &mut Folders) {
     }
 }
 
-/// Boards from before folders had a name have only the numbers on their items.
-pub(super) fn name_the_nameless(items: &[Item], folders: &mut Vec<Folder>) {
+/// Boards from before there were folders have groups in the same place.
+pub(super) fn groups_of_old(items: &mut [Item], folders: &[Folder]) {
     for i in items {
         if i.group != 0 && !folders.iter().any(|f| f.id == i.group) {
-            let name = free_name(folders);
-            folders.push(Folder { id: i.group, name, parent: 0, closed: false });
+            i.tie = std::mem::take(&mut i.group);
         }
     }
 }
@@ -256,6 +259,9 @@ impl Board {
 
     pub fn pick_folder(&mut self, id: FolderId, toggle: bool) {
         let members = self.members(id);
+        let all = self.with_group(members.clone());
+        let alone = all.len() == members.len();
+        let members = all;
         if toggle {
             if members.iter().all(|i| self.selection.contains(i)) {
                 self.selection.retain(|i| !members.contains(i));
@@ -265,7 +271,7 @@ impl Board {
             self.picked = None;
         } else {
             self.selection = members;
-            self.picked = Some(id);
+            self.picked = alone.then_some(id);
         }
     }
 
@@ -279,7 +285,7 @@ impl Board {
         let id = self.new_id();
         let parent = self.parent_of(units[0]);
         let parent = if units.iter().all(|u| self.parent_of(*u) == parent) { parent } else { 0 };
-        let folder = Folder { id, name: free_name(&self.folders), parent, closed: true };
+        let folder = Folder { id, name: free_name(&self.folders), parent, closed: true, tie: 0 };
         // picked from here and there: gathered, or the open folder would lie over everything in between
         let mut together: Vec<Item> = super::in_rows(units.iter().filter_map(|u| self.stand_in(*u)).collect());
         let all = union(together.iter().map(|i| i.bounds()));
@@ -446,6 +452,10 @@ impl Board {
         for i in &mut items {
             i.group = to(i.group);
         }
+        let mut ties: HashMap<Tie, Tie> = HashMap::new();
+        for tie in items.iter_mut().map(|i| &mut i.tie).chain(folders.iter_mut().map(|f| &mut f.tie)).filter(|t| **t != 0) {
+            *tie = *ties.entry(*tie).or_insert_with(|| self.new_id());
+        }
         for i in &mut items {
             i.id = self.new_id();
         }
@@ -485,6 +495,7 @@ impl Board {
                     rot: 0.0,
                     crop: super::FULL_CROP,
                     group: 0,
+                    tie: 0,
                 })
             }
         }
@@ -696,13 +707,5 @@ mod tests {
         });
         let after = b.frame(id).unwrap().rect;
         assert!((after.min - before.min).length() < 0.1 && (after.width() - before.width() * 2.0).abs() < 0.1);
-    }
-
-    #[test]
-    fn groups_from_older_boards_get_a_name() {
-        let mut items = vec![test_item(1, 0.0, 0.0), test_item(2, 200.0, 0.0)];
-        items.iter_mut().for_each(|i| i.group = 7);
-        let b = Board::load(items, vec![]);
-        assert_eq!((b.folders()[0].name.as_str(), b.members(7).len()), ("Folder 1", 2));
     }
 }

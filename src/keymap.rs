@@ -37,6 +37,7 @@ pub enum Action {
     Crop,
     ResetCrop,
     Group,
+    Fold,
     Ungroup,
     OpenFolder,
     Arrange,
@@ -106,7 +107,7 @@ pub const COMMANDS: &[Command] = &[
     c(Zoom4, "zoom_4", "Zoom 400%", "4", "", false),
     c(Zoom8, "zoom_8", "Zoom 800%", "8", "", false),
     c(Solo, "solo", "Solo selection", "Slash", "isolate hide others", false),
-    c(Move, "move", "Move", "G", "grab", true),
+    c(Move, "move", "Move", "M", "grab", true),
     c(Scale, "scale", "Scale", "S", "size resize", true),
     c(Rotate, "rotate", "Rotate", "R", "turn", true),
     c(Crop, "crop", "Crop", "C", "cut trim", true),
@@ -122,8 +123,9 @@ pub const COMMANDS: &[Command] = &[
     c(Paste, "paste", "Paste", "Ctrl+V", "", false),
     c(SelectAll, "select_all", "Select all", "Ctrl+A", "", false),
     c(SelectVectors, "select_vectors", "Select all vector files", "", "svg pdf ai", false),
-    c(Group, "group", "Group in a folder", "Ctrl+G", "folder", true),
-    c(Ungroup, "ungroup", "Ungroup", "Ctrl+Alt+G", "folder dissolve", true),
+    c(Group, "tie", "Group", "G", "together join", true),
+    c(Fold, "fold", "Put in a folder", "Ctrl+G", "group folder", true),
+    c(Ungroup, "ungroup", "Ungroup", "Ctrl+Alt+G", "group folder dissolve", true),
     c(OpenFolder, "open_folder", "Open or close folder", "", "collapse expand fold", true),
     c(Arrange, "arrange", "Arrange in rows", "", "tidy pack grid align layout", false),
     c(SameHeight, "same_height", "Arrange at the same height", "", "tidy rows size normalize equal", true),
@@ -307,7 +309,7 @@ mod tests {
     fn own_keys_replace_the_default() {
         let map = Keymap::new(&Overrides([("move".to_string(), "Ctrl+M".to_string()), ("note".to_string(), String::new())].into()));
         assert_eq!(map.label(Move), "Ctrl+M");
-        assert_eq!(map.action(Chord::parse("G").unwrap()), None);
+        assert_eq!(map.action(Chord::parse("M").unwrap()), None);
         assert_eq!(map.label(Note), "");
         assert_eq!(map.label(Delete), "X");
     }

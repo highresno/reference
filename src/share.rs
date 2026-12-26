@@ -98,6 +98,7 @@ impl App {
                 rot: 0.0,
                 crop: FULL_CROP,
                 group: 0,
+                tie: 0,
             });
         }
         if let Some(text) = found.note {
@@ -163,6 +164,7 @@ impl App {
             rot: 0.0,
             crop: FULL_CROP,
             group: 0,
+            tie: 0,
         }
     }
 

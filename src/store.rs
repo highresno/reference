@@ -694,7 +694,7 @@ mod tests {
         item.content = Content::Media("aaaaaaaaaaaaaaaaaaaa".into());
         let mut item = item;
         item.group = 9;
-        let folder = Folder { id: 9, name: "Logos".into(), parent: 0, closed: true };
+        let folder = Folder { id: 9, name: "Logos".into(), parent: 0, closed: true, tie: 0 };
         let state = BoardState { items: vec![item], folders: vec![folder], camera: None };
         store.save(file.clone(), &state, 1);
         assert_eq!(wait(&store).unwrap(), file);

@@ -367,13 +367,22 @@ impl App {
                 }
             }
             ResetCrop => self.doc.board.edit_selected(|i| crate::transform::set_crop(i, FULL_CROP)),
-            Group | Ungroup => {
+            Group | Fold | Ungroup => {
                 // solo knows only items
                 self.doc.board.unfold(false);
-                let done = if a == Group { self.doc.board.fold() } else { self.doc.board.unfold_selected() };
+                let board = &mut self.doc.board;
+                let done = match a {
+                    Group => board.tie(),
+                    Fold => board.fold(),
+                    _ => board.untie() || board.unfold_selected(),
+                };
                 self.doc.board.unfold(self.solo.is_some());
                 if !done {
-                    self.say(if a == Group { "That is a folder already" } else { "Select a folder first" });
+                    self.say(match a {
+                        Group => "Select two or more things that are not a group already",
+                        Fold => "That is a folder already",
+                        _ => "Select a group or a folder first",
+                    });
                 }
             }
             OpenFolder => match self.doc.board.selected_folder() {

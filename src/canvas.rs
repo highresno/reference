@@ -206,9 +206,9 @@ impl App {
                         let a = if key == Key::X { Axis::X } else { Axis::Y };
                         t.axis = if t.axis == Some(a) { None } else { Some(a) };
                     }
-                    Key::G | Key::S | Key::R if t.modal => {
+                    Key::M | Key::S | Key::R if t.modal => {
                         let kind = match key {
-                            Key::G => Kind::Move,
+                            Key::M => Kind::Move,
                             Key::S => Kind::Scale,
                             _ => Kind::Rotate,
                         };
@@ -404,7 +404,7 @@ impl App {
                         }
                     });
                 }
-                // with the button held it is the pointer that points; with G it is where things end up
+                // with the button held it is the pointer that points; with M it is where things end up
                 let at = if t.modal { self.doc.board.selection_bounds().map(|b| b.center()) } else { Some(world) };
                 self.canvas.drop_to =
                     at.filter(|_| t.kind == Kind::Move && t.number().is_none() && !t.waiting).map(|at| self.doc.board.folder_at(at)).filter(|to| self.doc.board.moves_to(*to));
@@ -438,7 +438,7 @@ impl App {
                     )
                     .map(|i| i.id)
                     .collect();
-                self.doc.board.selection = before.iter().copied().chain(hits).collect();
+                self.doc.board.selection = self.doc.board.with_group(before.iter().copied().chain(hits).collect());
                 if !left_up && down {
                     self.canvas.gesture = Gesture::Box { from, before };
                 }

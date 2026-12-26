@@ -9,8 +9,11 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Media | `Media` | src/board.rs | The file behind an item. The same file is stored once, however many items show it |
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
 | Note | `Content::Note` | src/board.rs | Text on the board |
-| Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | A frame with a name around items. Its place and size follow from what lies in it. Was "Group", without a frame |
-| Group in a folder / Ungroup | `Action::Group`, `Ungroup` | src/board/folders.rs | Ctrl+G as in Create |
+| Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | A frame with a name around items. Its place and size follow from what lies in it |
+| Group | `Action::Group`, `Item::tie`, `Folder::tie` | src/board/ties.rs | G. Things that are picked and moved together, as in the first version |
+| Put in a folder | `Action::Fold` | src/board/folders.rs | Ctrl+G. Was "Group in a folder" |
+| Ungroup | `Action::Ungroup` | src/app.rs | Ctrl+Alt+G. Dissolves the group, or else the folder |
+| Move | `Action::Move` | src/transform.rs | M. Was G, as in Create, until G became Group |
 | Media panel | `Panel`, `Action::Panel` | src/panel.rs | N. Dragged by its edge |
 | Line | `LINE` | src/panel.rs | Was "Strip". What is left of the media panel when it is shut. Click or drag it to open |
 | Solo | `Solo` | src/app.rs | As in Create. New items join it; ending it goes back to the view before |

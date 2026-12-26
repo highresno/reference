@@ -648,7 +648,8 @@ impl App {
             &[New, Open, Save, SaveAs],
             &[Search, Keys, Updates],
         ];
-        let item: &[&[Action]] = &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
+        let item: &[&[Action]] =
+            &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Fold, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
         let folder: &[&[Action]] = &[&[OpenFolder, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
@@ -667,8 +668,9 @@ impl App {
         };
         // what can't matter here is left out
         let fits = |a: &Action| match a {
-            Ungroup => self.doc.board.selected_units().iter().any(|u| matches!(u, Unit::Folder(_))),
-            Group | Arrange | SameHeight if !selected.is_empty() => selected.len() > 1,
+            Ungroup => self.doc.board.grouped() || self.doc.board.selected_units().iter().any(|u| matches!(u, Unit::Folder(_))),
+            Group => self.doc.board.can_tie(),
+            Fold | Arrange | SameHeight if !selected.is_empty() => selected.len() > 1,
             CopyOutlines => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| m.ext.starts_with("svg")),
             Relink => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| self.doc.store.missing(&m)),
             Arrange | SelectAll | FrameAll | SelectVectors | SaveAs => !self.doc.board.items().is_empty(),

@@ -1,4 +1,4 @@
-//! Move, scale and rotate what is selected: with the mouse, or like Create and Blender with G, S and R.
+//! Move, scale and rotate what is selected: with the mouse, or like Create and Blender with M, S and R.
 
 use crate::board::{Item, rotate};
 use egui::{Pos2, Rect, Vec2, vec2};
