@@ -1,7 +1,7 @@
 //! Between the board and other programs: paste, drop, copy and drag out.
 
 use crate::app::App;
-use crate::board::{Content, FULL_CROP, Folder, Item, ItemId, Media, import_scale, layout_rows, union};
+use crate::board::{Content, FULL_CROP, Folder, FolderId, Item, ItemId, Media, import_scale, layout_rows};
 use crate::doc::Next;
 use crate::export::{self, Form, Pick};
 use crate::import::{self, Imported};
@@ -56,7 +56,7 @@ impl App {
             return;
         }
         let (send, ctx) = (self.arrived.0.clone(), self.ctx.clone());
-        let into = self.doc.board.folder_at(at);
+        let into = self.landing(at);
         let p = import::start(&self.doc.store, incoming, at, move |mut i| {
             i.into = into;
             let _ = send.send(i);
@@ -108,7 +108,7 @@ impl App {
             log::info!("added {} items", items.len());
             layout_rows(&mut items, found.at);
             // pasted twice in the same place: beside each other, not hidden
-            while items.len() == 1 && self.doc.board.items().iter().any(|i| (i.centre() - items[0].centre()).length() < 1.0) {
+            while items.len() == 1 && self.doc.board.items_here().any(|i| (i.centre() - items[0].centre()).length() < 1.0) {
                 let c = items[0].centre() + vec2(32.0, 32.0);
                 items[0].set_centre(c);
             }
@@ -119,8 +119,9 @@ impl App {
             folders = copied.1;
         }
         if !items.is_empty() {
-            self.into_folder(found.into, &mut items, &mut folders);
+            self.land(found.into, &mut items, &mut folders);
             self.doc.board.arrive(items, folders);
+            self.seen_from_here();
             if first {
                 self.canvas.fitted = Some(crate::canvas::Fitted::Everything);
                 self.canvas.fitted_in = None;
@@ -138,13 +139,24 @@ impl App {
 
     /// Copied items as new ones around `at`.
     fn at_place(&mut self, items: Vec<Item>, folders: Vec<Folder>, at: Pos2) -> (Vec<Item>, Vec<Folder>) {
-        let (mut items, folders) = self.doc.board.renumber(items, folders, false);
-        if let Some(b) = union(items.iter().map(|i| i.bounds())) {
-            for i in &mut items {
-                i.set_centre(i.centre() + (at - b.center()));
-            }
-        }
+        let (mut items, mut folders) = self.doc.board.renumber(items, folders, false);
+        self.doc.board.land(0, false, Some(at), &mut items, &mut folders);
         (items, folders)
+    }
+    /// Where something that comes in at `at` belongs: the folder there, or this canvas.
+    fn landing(&self, at: Pos2) -> (FolderId, bool) {
+        self.doc.board.folder_at(at).map_or((self.doc.board.at(), false), |f| (f, true))
+    }
+    fn land(&self, (canvas, spot): (FolderId, bool), items: &mut [Item], folders: &mut [Folder]) {
+        // the folder can be gone by now
+        let there = canvas == 0 || self.doc.board.folder(canvas).is_some();
+        self.doc.board.land(if there { canvas } else { 0 }, spot || !there, None, items, folders);
+    }
+    /// What came to another canvas is not selected: it would be moved or deleted unseen.
+    fn seen_from_here(&mut self) {
+        let board = &mut self.doc.board;
+        let units = board.selected_units();
+        board.selection = board.ids_of(&units);
     }
 
     /// As large on screen as any other, however far out the view is.
@@ -184,7 +196,7 @@ impl App {
                     let at = self.view.to_board(area, Pos2::new(at[0] / k, at[1] / k));
                     let from = self.taken_at.or(self.doc.board.selection_bounds().map(|b| b.center()));
                     if let Some(from) = from {
-                        self.doc.board.edit_selected(|i| i.set_centre(i.centre() + (at - from)));
+                        self.doc.board.shift_selected(at - from);
                     }
                 }
             }
@@ -217,7 +229,8 @@ impl App {
         let one = |i: &Arc<Item>| {
             let media = self.doc.media(i);
             let at = media.as_ref().map_or(0.0, |m| self.doc.players.position(&m.hash));
-            Pick { item: i.clone(), media, at }
+            // things in a folder are seen in its tile, for one picture of it all
+            Pick { item: i.clone(), seen: self.doc.board.seen(i), media, at }
         };
         self.doc.board.selected().map(one).collect()
     }
@@ -300,14 +313,15 @@ impl App {
             return;
         };
         if bundle.media.iter().all(|(m, _)| self.doc.store.media(&m.hash).is_some()) {
-            let into = self.doc.board.folder_at(at);
+            let into = self.landing(at);
             let (mut items, mut folders) = self.at_place(bundle.items, bundle.folders, at);
-            self.into_folder(into, &mut items, &mut folders);
+            self.land(into, &mut items, &mut folders);
             self.doc.board.add(items, folders);
+            self.seen_from_here();
             return;
         }
         let (send, ctx) = (self.arrived.0.clone(), self.ctx.clone());
-        let into = self.doc.board.folder_at(at);
+        let into = self.landing(at);
         self.imports.push(import::bring(&self.doc.store, bundle, at, move |mut i| {
             i.into = into;
             let _ = send.send(i);

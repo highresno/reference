@@ -14,6 +14,7 @@ use std::time::Instant;
 pub struct Bench {
     out: PathBuf,
     step: usize,
+    visits: usize,
     since: Instant,
     started: Instant,
     gaps: Vec<f32>,
@@ -28,7 +29,7 @@ impl Bench {
     pub fn new(out: PathBuf) -> Self {
         let now = Instant::now();
         let _ = std::fs::create_dir_all(&out);
-        Self { out, step: 0, since: now, started: now, gaps: vec![], last: now, report: vec![], pictures: Arc::default(), asked: 0, failed: false }
+        Self { out, step: 0, visits: 0, since: now, started: now, gaps: vec![], last: now, report: vec![], pictures: Arc::default(), asked: 0, failed: false }
     }
     fn next(&mut self) {
         self.step += 1;
@@ -137,7 +138,37 @@ impl App {
                     b.next();
                 }
             }
+            // everything in one folder, in and out of it
             5 => {
+                if b.gaps.len() < 3 {
+                    self.run(Action::SelectAll, area);
+                    self.run(Action::Fold, area);
+                    self.run(Action::FrameAll, area);
+                }
+                if b.gaps.len() > 5 && !self.view.moving() {
+                    match self.doc.board.selected_folder() {
+                        Some(f) if self.doc.board.at() == 0 => self.go_in(area, f),
+                        _ if self.doc.board.at() != 0 => {
+                            b.visits += 1;
+                            if b.visits == 1 {
+                                b.picture(&self.ctx, "6-folder");
+                            }
+                            self.go_out(area, 0);
+                            self.run(Action::SelectAll, area);
+                        }
+                        _ => {}
+                    }
+                }
+                if t > 5.0 && self.doc.board.at() == 0 && !self.view.moving() {
+                    let g = b.gaps();
+                    b.say(format!("in and out of a folder with everything, {} times: {g}", b.visits));
+                    b.expect(b.visits > 0, "went into the folder");
+                    self.run(Action::Undo, area);
+                    b.expect(self.doc.board.folders().is_empty(), "undo takes the folder away");
+                    b.next();
+                }
+            }
+            6 => {
                 self.doc.board.select(None, false);
                 let before = self.doc.board.bounds();
                 let far = self.doc.board.items().iter().max_by(|a, c| a.x.total_cmp(&c.x)).map(|i| i.id);
@@ -154,7 +185,7 @@ impl App {
                 b.expect(one.is_some_and(|f| self.doc.board.members(f).len() == 3), "three items in a folder");
                 b.next();
             }
-            6 => {
+            7 => {
                 self.prefs.panel = true;
                 let dir = b.out.join("Project");
                 let project = if cfg!(windows) { PathBuf::from(r"C:\Work\Nike") } else { PathBuf::from("/work/Nike") };
@@ -165,14 +196,14 @@ impl App {
                 self.save_to(path);
                 b.next();
             }
-            7 if !self.doc.unsaved() => {
+            8 if !self.doc.unsaved() => {
                 let path = b.out.join("Project").join("Board.refboard");
                 let size = std::fs::metadata(&path).map_or(0, |m| m.len());
                 b.expect(size > 0, &format!("saved {} MB in {:.2} s", size >> 20, t));
                 b.picture(&self.ctx, "3-panel");
                 b.next();
             }
-            8 if t > 0.3 => {
+            9 if t > 0.3 => {
                 let n = self.doc.board.items().len();
                 b.say(format!("reopening {n} items"));
                 b.asked = b.asked * 1000 + n; // carried to the next step
@@ -180,7 +211,7 @@ impl App {
                 self.open(&b.out.join("Project").join("Board.refboard"));
                 b.next();
             }
-            9 if idle && t > 0.05 => {
+            10 if idle && t > 0.05 => {
                 let n = b.asked % 1000;
                 b.asked /= 1000;
                 b.expect(self.doc.board.items().len() == n, "the saved board opens with everything on it");
@@ -190,20 +221,20 @@ impl App {
                 self.chrome.open_menu(area.center());
                 b.next();
             }
-            10 if t > 0.3 => {
+            11 if t > 0.3 => {
                 b.picture(&self.ctx, "4-light");
                 b.next();
             }
-            11 if t > 0.3 => {
+            12 if t > 0.3 => {
                 self.run(Action::Theme, area);
                 self.chrome.ask_search();
                 b.next();
             }
-            12 if t > 0.3 => {
+            13 if t > 0.3 => {
                 b.picture(&self.ctx, "5-search");
                 b.next();
             }
-            13 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
+            14 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
                 b.say(if b.failed { "RESULT failed".into() } else { "RESULT ok".into() });
                 let code = i32::from(b.failed);
                 self.on_exit_now();
@@ -225,7 +256,7 @@ impl App {
             else {
                 continue;
             };
-            let pick = crate::export::Pick { media: self.doc.media(&item), item, at: 0.0 };
+            let pick = crate::export::Pick { media: self.doc.media(&item), seen: (*item).clone(), item, at: 0.0 };
             let offer = crate::export::copy(&self.doc.store, &[pick], vec![], crate::export::Form::All).map(|c| c.0);
             let written = offer.and_then(|o| platform::clipboard_write(&o).map(|()| o));
             let Ok(o) = written else {

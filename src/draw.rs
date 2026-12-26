@@ -1,85 +1,54 @@
 //! Drawing the board.
 
 use crate::app::App;
-use crate::board::{Content, FolderId, Item, ItemId, Media, MediaKind, Unit, rotate};
+use crate::board::{Item, ItemId, Lens, Media, MediaKind, Unit, rotate};
 use crate::canvas::{Gesture, TINY};
-use crate::folderview::entered;
+use crate::folderview::{Frame, faded};
 use crate::theme::{self, Tokens, icon};
 use crate::transform::{Axis, Kind, set_crop};
 use egui::{Align2, Color32, Mesh, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use std::sync::Arc;
 
 /// Air between the outermost item and the edge of the board.
-const BOARD_PAD: f32 = 32.0;
+pub const BOARD_PAD: f32 = 32.0;
 
 impl App {
     pub fn draw(&mut self, ui: &egui::Ui, area: Rect, over: bool) {
         let t = self.tokens();
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, t.bg);
-        self.draw_board(&painter, area, t);
+        let seen = Rect::from_min_max(self.view.to_board(area, area.min), self.view.to_board(area, area.max));
+        let f = Frame { area, k: self.view.now.zoom * self.ctx.pixels_per_point(), middle: seen.center(), t };
+        self.canvas.drawn = 0;
+        self.draw_around(&painter, f);
+        self.draw_board(&painter, f);
         self.fade(&painter, area, self.fades().ground);
 
-        let seen = Rect::from_min_max(self.view.to_board(area, area.min), self.view.to_board(area, area.max));
-        let middle = seen.center();
-        let k = self.view.now.zoom * self.ctx.pixels_per_point();
-        let items = self.doc.board.snapshot();
-        let mut drawn = 0;
         let cropping = if let Gesture::Crop { id, .. } = self.canvas.gesture { Some(id) } else { None };
-        self.canvas.titles.clear();
         // on its way to another folder it is seen above everything, also where it would lie below
         let lifted = self.canvas.drop_to.is_some();
-        let below = items.iter().filter(|i| !lifted || !self.doc.board.held(i.id));
-        let above = items.iter().filter(|i| lifted && self.doc.board.held(i.id));
-        let order: Vec<_> = below.map(|i| (i, false)).chain(above.map(|i| (i, true))).collect();
-        let mut inside: Vec<FolderId> = vec![];
-        for (item, up) in order {
-            if !self.shown(item.id) {
-                continue;
+        let here = self.doc.board.on(self.doc.board.at()).to_vec();
+        let (above, below): (Vec<Unit>, Vec<Unit>) = here.into_iter().filter(|u| self.unit_shown(*u)).partition(|u| lifted && self.doc.board.held(*u));
+        for u in below.into_iter().chain(above) {
+            if let Unit::Item(id) = u
+                && cropping == Some(id)
+                && let Some(item) = self.doc.board.get(id)
+            {
+                let mut full = item.clone();
+                set_crop(&mut full, crate::board::FULL_CROP);
+                self.draw_item(&painter, f, &full);
+                let quad = full.corners().map(|c| self.view.to_screen(area, c));
+                painter.add(Shape::convex_polygon(quad.to_vec(), t.dim, Stroke::NONE));
             }
-            let hidden = self.doc.board.hidden_in(item.id);
-            let mut around = self.doc.board.around(item);
-            if up {
-                around.retain(|f| self.doc.board.on_the_move(*f));
-            }
-            // nothing is seen of folders in a closed one
-            if let Some(n) = around.iter().position(|f| hidden == Some(*f)) {
-                around.truncate(n + 1);
-            }
-            for f in &around[entered(&around, &inside)..] {
-                self.draw_folder(&painter, area, *f, k, middle, t);
-            }
-            inside = around;
-            if hidden.is_some() || !item.bounds().intersects(seen) {
-                continue;
-            }
-            drawn += 1;
-            match &item.content {
-                Content::Note(text) => {
-                    // the one being written is drawn by its editor
-                    if self.canvas.note.as_ref().is_none_or(|n| n.0 != item.id) {
-                        self.draw_note(&painter, area, item, text, t);
-                    }
-                }
-                Content::Media(hash) => {
-                    let Some(m) = self.doc.store.media(hash) else { continue };
-                    if cropping == Some(item.id) {
-                        let mut full = (**item).clone();
-                        set_crop(&mut full, crate::board::FULL_CROP);
-                        self.draw_media(&painter, area, &full, &m, k, middle, t);
-                        let quad = full.corners().map(|c| self.view.to_screen(area, c));
-                        painter.add(Shape::convex_polygon(quad.to_vec(), t.dim, Stroke::NONE));
-                    }
-                    self.draw_media(&painter, area, item, &m, k, middle, t);
-                }
-            }
+            let dim = self.dim(u);
+            self.draw_unit(&faded(&painter, dim), f, u, Lens::SAME);
         }
-        self.canvas.drawn = drawn;
         self.draw_overlay(&painter, area, over, cropping, t);
+        self.draw_edge(&painter, area, t);
     }
 
     /// The board is exactly as large as what lies on it, and shrinks when something is removed.
-    fn draw_board(&mut self, painter: &egui::Painter, area: Rect, t: &Tokens) {
+    fn draw_board(&mut self, painter: &egui::Painter, f: Frame<'_>) {
         if self.clean {
             return;
         }
@@ -98,7 +67,8 @@ impl App {
             self.ctx.request_repaint();
         }
         self.canvas.edge = Some(next);
-        painter.rect(self.view.rect_to_screen(area, next), theme::RADIUS_POPOVER, t.board, Stroke::new(1.0, t.border), StrokeKind::Inside);
+        let dim = self.dim(Unit::Folder(0));
+        self.draw_plate(&faded(painter, dim), f, next);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -174,7 +144,8 @@ impl App {
         {
             outline(screen(c), 1.0, t.accent.gamma_multiply(0.7));
         }
-        if let Some(c) = self.canvas.drop_to.flatten().and_then(|f| self.outline_of(Unit::Folder(f))) {
+        // a canvas on the path lights up by itself
+        if let Some(c) = self.canvas.drop_to.filter(|f| self.doc.board.on(self.doc.board.at()).contains(&Unit::Folder(*f))).and_then(|f| self.outline_of(Unit::Folder(f))) {
             outline(screen(c), 2.0, t.accent);
         }
         let units = self.doc.board.selected_units();

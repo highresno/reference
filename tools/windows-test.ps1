@@ -105,14 +105,18 @@ if (-not $p.HasExited) { $p.Kill() }
 $back = New-Object Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'Manual'; Location = '200,40'; Size = '800,680'; BackColor = 'Lime'; TopMost = $true }
 $back.Show(); [Windows.Forms.Application]::DoEvents()
 $red = "$Out\red.png"; $i = New-Object Drawing.Bitmap 800, 400; $g = [Drawing.Graphics]::FromImage($i); $g.Clear([Drawing.Color]::Red); $g.Dispose(); $i.Save($red); $i.Dispose()
+# a window that does not answer for 5 seconds is replaced by a pale picture of itself: the backdrop has to go on
+function Wait($s) { $t = [DateTime]::Now.AddSeconds($s); while ([DateTime]::Now -lt $t) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 } }
 function Look($name, $opacity, $only) {
   $env:REFERENCE_DATA = "$Out\$name"; New-Item -ItemType Directory -Force $env:REFERENCE_DATA | Out-Null
   "{`"opacity`":$opacity,`"background_only`":$only,`"on_top`":true}" | Set-Content -Encoding ascii "$env:REFERENCE_DATA\settings.json"
   [W]::Move(100, 700)
+  Wait 1; $b = [W]::Pixel(600, 360); $u = [W]::At(600, 360)
+  if ($u -ne $back.Handle -or $b.G -lt 250 -or $b.R -gt 4) { "in front of the backdrop: $b, window $u of $((Get-Process | Where-Object { $_.MainWindowHandle -eq $u }).ProcessName), the backdrop is $($back.Handle)"; $back.TopMost = $false; $back.TopMost = $true; $back.Refresh(); Wait 1; "now $([W]::Pixel(600, 360))" }
   $script:p = Start-Process $App -ArgumentList "`"$red`"" -PassThru
-  Start-Sleep 7; $script:p.Refresh(); $script:h = $script:p.MainWindowHandle
+  Wait 7; $script:p.Refresh(); $script:h = $script:p.MainWindowHandle
   [W]::SetWindowPos($script:h, [IntPtr]::Zero, 300, 60, 600, 600, 0x14) | Out-Null
-  Start-Sleep 2; [Windows.Forms.Application]::DoEvents(); [Go]::Shot("$Out\see-$name.png")
+  Wait 2; [Go]::Shot("$Out\see-$name.png")
   $script:picture = [W]::Pixel(600, 360); $script:ground = [W]::Pixel(600, 600); $script:bar = [W]::Pixel(500, 75)
   "$name  picture $picture  background $ground  bar $bar"
 }

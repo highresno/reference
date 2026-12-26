@@ -31,11 +31,12 @@ ICONS = [
     ("FILE", "File02"),
     ("OPACITY", "Blend"),
     ("SOLO", "Focus"),
-    ("FOLDER", "Folder01"),
+    ("FOLDER", "Folder01"),  # not used now
     ("DOWN", "ArrowDown01"),
     ("RIGHT", "ArrowRight01"),
     ("PLAY", "Play"),
     ("CHECK", "Tick02"),
+    ("BACK", "ArrowLeft01"),
 ]
 FIRST = 0xE000
 GRID = 24

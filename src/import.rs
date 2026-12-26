@@ -26,8 +26,8 @@ pub struct Imported {
     /// Items copied from another board, with their places.
     pub items: Vec<Item>,
     pub groups: Vec<Folder>,
-    /// The folder on the board it was dropped on.
-    pub into: Option<FolderId>,
+    /// The canvas it goes to, and whether it finds its own place there: it was dropped on a folder.
+    pub into: (FolderId, bool),
     /// Where on the board, and which job this was.
     pub at: egui::Pos2,
 }
@@ -66,7 +66,7 @@ impl Drop for Over {
 }
 
 fn found(at: egui::Pos2) -> Imported {
-    Imported { media: vec![], note: None, board: None, folders: vec![], errors: vec![], notices: vec![], items: vec![], groups: vec![], into: None, at }
+    Imported { media: vec![], note: None, board: None, folders: vec![], errors: vec![], notices: vec![], items: vec![], groups: vec![], into: (0, false), at }
 }
 
 pub fn start(store: &Store, incoming: Incoming, at: egui::Pos2, finished: impl FnOnce(Imported) + Send + 'static) -> Arc<Progress> {
