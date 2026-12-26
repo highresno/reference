@@ -405,6 +405,9 @@ impl App {
                 if let Some((frame, grip)) = t.hold {
                     self.point_with(t.turned_frame().unwrap_or(frame), grip, world, true);
                 }
+                if t.kind == Kind::Slide {
+                    self.ctx.set_cursor_icon(CursorIcon::Move);
+                }
                 // with the button held it is the pointer that points; with M it is where things end up
                 let at = if t.modal { self.doc.board.selection_bounds().map(|b| b.center()) } else { Some(world) };
                 let aims = t.kind == Kind::Move && t.number().is_none() && !t.waiting;
@@ -469,9 +472,10 @@ impl App {
                         if !self.is_picked(unit) {
                             self.pick(Some(unit), false);
                         }
+                        let kind = if add && self.slides(unit) { Kind::Slide } else { Kind::Move };
                         self.doc.board.begin();
                         let items = self.doc.board.in_hand();
-                        if let Some(t) = Transform::new(Kind::Move, false, items, self.doc.board.selection_bounds(), from, None) {
+                        if let Some(t) = Transform::new(kind, false, items, self.doc.board.selection_bounds(), from, None) {
                             self.canvas.gesture = Gesture::Transform(t);
                         }
                     } else {
@@ -526,6 +530,8 @@ impl App {
                 let grip = self.grip(area, p);
                 if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
                     self.point_with(frame, g, world, false);
+                } else if held.ctrl && self.canvas.hover.is_some_and(|u| self.slides(u)) {
+                    self.ctx.set_cursor_icon(CursorIcon::Move);
                 }
                 if !left {
                     return;
@@ -626,6 +632,11 @@ impl App {
         self.on_screen(area, self.selection_frame()?).grip(p, self.selection_turns())
     }
 
+    /// Ctrl and a drag moves this picture behind its crop: it is cropped, and all that is selected.
+    fn slides(&self, unit: Unit) -> bool {
+        let Unit::Item(id) = unit else { return false };
+        self.doc.board.selected_units()[..] == [unit] && self.doc.board.get(id).is_some_and(|i| i.cropped() && i.media().is_some())
+    }
     /// The pointer over a grip or while it is held, for this frame.
     fn point_with(&mut self, frame: Handles, grip: Grip, pointer: Pos2, held: bool) {
         let (arrow, to) = frame.arrow(grip, pointer, held);

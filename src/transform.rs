@@ -11,6 +11,8 @@ pub enum Kind {
     Move,
     Scale,
     Rotate,
+    /// One cropped picture moves behind its crop, which stands still.
+    Slide,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Axis {
@@ -29,7 +31,7 @@ pub struct Transform {
     pub pivot: Pos2,
     /// Taken by the frame: how it was, and where it was taken.
     pub hold: Option<(Handles, Grip)>,
-    /// The picture that is cropped instead of scaled right now.
+    /// The picture whose crop changes right now.
     pub cropping: Option<u64>,
     from: Pos2,
     /// Started while the pointer was elsewhere: it counts from where the pointer comes in.
@@ -177,6 +179,14 @@ impl Transform {
                 }
                 out.label = format!("{:.0}%", k * 100.0);
             }
+            Kind::Slide => {
+                for i in self.start.values() {
+                    let n = Item { crop: slid_crop(i, rotate(p - self.from, -i.rot)), ..(**i).clone() };
+                    self.cropping = Some(n.id);
+                    out.items.insert(n.id, n);
+                }
+                out.label = "Crop".into();
+            }
             Kind::Rotate => {
                 let angle = |q: Pos2| (q - self.pivot).angle().to_degrees();
                 let now = angle(p);
@@ -205,6 +215,7 @@ impl Transform {
                 (Kind::Scale, _) => format!("{}_ %", self.typed),
                 (Kind::Rotate, _) => format!("{}_ °", self.typed),
                 (Kind::Move, a) => format!("{a} {}_", self.typed),
+                (Kind::Slide, _) => out.label,
             };
         }
         out
@@ -325,6 +336,14 @@ fn pulled_crop(i: &Item, point: Vec2, moved: Vec2, both: bool) -> [f32; 4] {
         }
     }
     c
+}
+
+/// The crop when the picture is moved behind it, as far as there is picture.
+fn slid_crop(i: &Item, moved: Vec2) -> [f32; 4] {
+    let c = i.crop;
+    let x = (-moved.x / (i.w * i.sx)).clamp(-c[0], 1.0 - c[2]);
+    let y = (-moved.y / (i.h * i.sy)).clamp(-c[1], 1.0 - c[3]);
+    [c[0] + x, c[1] + y, c[2] + x, c[3] + y]
 }
 
 /// Change the crop without the picture moving on the board.
@@ -450,5 +469,29 @@ mod tests {
         assert_eq!(i.bounds(), Rect::from_min_max(pos2(10.0, -25.0), pos2(110.0, 25.0)));
         set_crop(&mut i, crate::board::FULL_CROP);
         assert_eq!((i.x, i.y), (10.0, 0.0));
+    }
+
+    #[test]
+    fn a_picture_slides_behind_its_crop() {
+        let ctrl = Held { ctrl: true, ..Held::default() };
+        for (rot, sx) in [(0.0, 1.0), (30.0, 2.0), (-100.0, -1.0)] {
+            let mut i = test_item(1, 0.0, 0.0);
+            (i.rot, i.sx, i.crop) = (rot, sx, [0.2, 0.2, 0.6, 0.6]);
+            let start = i.clone();
+            // a point of the picture on the board, from its place in the picture
+            let on_board = |i: &Item, u: Vec2| {
+                let middle = vec2(i.crop[0] + i.crop[2], i.crop[1] + i.crop[3]) / 2.0;
+                i.centre() + rotate((u - middle) * vec2(i.w * i.sx, i.h * i.sy), i.rot)
+            };
+            let from = pos2(10.0, 10.0);
+            let d = rotate(vec2(8.0 * sx, 5.0), rot);
+            let n = &go(Kind::Slide, false, vec![i.clone()], from, from + d, "", ctrl)[&1];
+            // the crop stands still and the picture follows the pointer
+            assert!((n.centre() - start.centre()).length() < 1e-3 && (n.half() - start.half()).length() < 1e-3);
+            assert!((on_board(n, vec2(0.3, 0.3)) - on_board(&start, vec2(0.3, 0.3)) - d).length() < 1e-2);
+            // and stops where there is no more of it
+            let n = &go(Kind::Slide, false, vec![i], from, from + d * 100.0, "", ctrl)[&1];
+            assert!(n.crop[0].abs() < 1e-5 && n.crop[1].abs() < 1e-5 && (n.crop[2] - 0.4).abs() < 1e-5 && (n.half() - start.half()).length() < 1e-3);
+        }
     }
 }

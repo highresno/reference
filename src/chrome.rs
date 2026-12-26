@@ -897,6 +897,7 @@ const MOUSE: &[(&str, &str)] = &[
     ("Scale from the opposite side or corner", "Drag a corner or side"),
     ("Scale from the middle", "Alt + corner or side"),
     ("Crop", "Ctrl + corner or side"),
+    ("Move a picture behind its crop", "Ctrl + drag a selected one"),
     ("Stretch", "Shift + side"),
     ("Rotate, with Ctrl in steps", "Drag outside a corner"),
     ("Move the window", "Right drag"),

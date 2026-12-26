@@ -19,6 +19,7 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Ungroup | `Action::Ungroup` | src/app.rs | Ctrl+Alt+G. Dissolves the group, or else the folder |
 | Move | `Action::Move` | src/transform.rs | M. Was G, as in Create, until G became Group |
 | Frame around the selection | `Handles`, `Grip` | src/handles.rs | A thin line whose points come near the pointer. Scale, crop, stretch and turn |
+| Slide | `Kind::Slide` | src/transform.rs | Ctrl + drag. A cropped picture moves behind its crop, which stands still on the board |
 | Media panel | `Panel`, `Action::Panel` | src/panel.rs | N. Dragged by its edge |
 | Line | `LINE` | src/panel.rs | Was "Strip". What is left of the media panel when it is shut. Click or drag it to open |
 | Solo | `Solo` | src/app.rs | As in Create. New items join it; ending it goes back to the view before |
