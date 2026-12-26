@@ -136,6 +136,7 @@ impl App {
                     self.draw_note(painter, f.area, item, text, f.t);
                 }
             }
+            Content::Palette(_) => self.draw_palette(painter, f.area, item, f.t),
             Content::Media(hash) => {
                 if let Some(m) = self.doc.store.media(hash) {
                     self.draw_media(painter, f.area, item, &m, f.k, f.middle, f.t);
@@ -210,7 +211,9 @@ impl App {
     // ---------- what is under the pointer ----------
 
     pub fn under(&self, area: Rect, p: Pos2) -> Option<Unit> {
-        let world = self.view.to_board(area, p);
+        self.under_point(self.view.to_board(area, p))
+    }
+    pub fn under_point(&self, world: Pos2) -> Option<Unit> {
         let board = &self.doc.board;
         board.on(board.at()).iter().rev().copied().find(|u| {
             self.unit_shown(*u) && if let Unit::Item(i) = u { board.get(*i).is_some_and(|i| i.contains(world)) } else { board.place_of(*u).is_some_and(|r| r.contains(world)) }
@@ -270,7 +273,7 @@ impl App {
             self.view.go(to, time);
         }
 
-        let free = matches!(self.canvas.gesture, Gesture::None | Gesture::Pan | Gesture::ZoomDrag { .. }) && self.canvas.note.is_none();
+        let free = matches!(self.canvas.gesture, Gesture::None | Gesture::Pan | Gesture::ZoomDrag { .. } | Gesture::Carry { .. }) && self.canvas.note.is_none();
         // panned or zoomed on the way: that wins
         if self.inside.going.is_some_and(|(_, to)| to != self.view.target()) {
             self.inside.going = None;

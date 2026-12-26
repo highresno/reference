@@ -644,14 +644,19 @@ impl App {
     fn menu(&self, ui: &mut Ui, t: &Tokens, more: &mut bool) -> Option<Action> {
         use Action::*;
         let board: &[&[Action]] = &[
-            &[Paste, Import, Note],
+            &[Paste, Import, Note, PickColors],
             &[FrameAll, Arrange, SelectAll, SelectVectors],
             &[Panel, OnTop, Opacity, CleanView, ClickThrough, Theme],
             &[New, Open, Save, SaveAs],
             &[Search, Keys, Updates],
         ];
-        let item: &[&[Action]] =
-            &[&[Copy, CopyImage, CopyFile, CopyOutlines], &[Focus, Solo, Crop], &[Group, Fold, MoveOut, Ungroup, Arrange], &[Rename, Reveal, Relink, OpenLink], &[Delete]];
+        let item: &[&[Action]] = &[
+            &[Copy, CopyImage, CopyFile, CopyOutlines],
+            &[Focus, Solo, Crop],
+            &[Group, Fold, MoveOut, Ungroup, Arrange],
+            &[Rename, Reveal, Relink, OpenLink],
+            &[RemoveColor, Delete],
+        ];
         let folder: &[&[Action]] = &[&[OpenFolder, MoveOut, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
@@ -682,6 +687,8 @@ impl App {
             OpenLink => selected.iter().any(|i| self.link_of(i).is_some()),
             Crop | CopyImage | CopyFile | Reveal => selected.iter().any(|i| i.media().is_some()),
             Updates => self.updates.is_some(),
+            RemoveColor => self.canvas.menu_colour.is_some(),
+            PickColors => !self.doc.board.items().is_empty(),
             _ => true,
         };
         let parts: Vec<Vec<Action>> = parts.iter().map(|p| p.iter().copied().filter(|a| fits(a)).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect();
@@ -719,7 +726,7 @@ impl App {
         }
         if !text.trim().is_empty() {
             for i in self.doc.board.items().iter().rev() {
-                let ext = self.doc.media(i).map(|m| m.ext.clone()).unwrap_or_else(|| "note".into());
+                let ext = self.doc.media(i).map(|m| m.ext.clone()).unwrap_or_else(|| if i.colours().is_some() { "palette" } else { "note" }.into());
                 if matches(&format!("{} {ext}", i.name), text) {
                     out.push(Hit { what: Found::Item(i.id), name: i.name.clone(), detail: ext, enabled: true, score: 2 });
                 }
@@ -903,6 +910,8 @@ const MOUSE: &[(&str, &str)] = &[
     ("Move a picture behind its crop", "Ctrl + drag a selected one"),
     ("Stretch", "Shift + side"),
     ("Rotate, with Ctrl in steps", "Drag outside a corner"),
+    ("Copy a color of a palette", "Click it"),
+    ("Pick several colors", "Swipe, or Shift + click"),
     ("Move the window", "Right drag"),
     ("Into another program", "Drag out of the window"),
 ];

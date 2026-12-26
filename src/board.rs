@@ -63,6 +63,8 @@ pub struct Media {
 pub enum Content {
     Media(String),
     Note(String),
+    /// Colours picked from the pictures.
+    Palette(Vec<[u8; 3]>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -120,7 +122,7 @@ impl Item {
     pub fn media(&self) -> Option<&str> {
         match &self.content {
             Content::Media(h) => Some(h),
-            Content::Note(_) => None,
+            Content::Note(_) | Content::Palette(_) => None,
         }
     }
     pub fn cropped(&self) -> bool {

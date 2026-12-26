@@ -19,5 +19,6 @@
 | Round point to take hold of | `dot` | src/handles.rs |
 | A folder seen from outside | `App::draw_tile` | src/folderview.rs |
 | Something on a canvas, also one seen from outside | `App::draw_unit` | src/folderview.rs |
+| Card with colours | `App::draw_palette` | src/palette.rs |
 | Ground behind the things on a canvas | `App::draw_plate` | src/folderview.rs |
 | Message with buttons in the corner | `Card` | src/update/mod.rs, view.rs |

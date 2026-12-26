@@ -2,6 +2,7 @@
 
 use crate::board::{Content, Folder, Item, Media, MediaKind, union};
 use crate::media::{self, Pixels};
+use crate::palette::hex;
 use crate::paths;
 use crate::platform::{Offer, OfferImage};
 use crate::share::{Bundle, Copied};
@@ -95,9 +96,9 @@ pub fn files(store: &Store, picks: &[Pick]) -> (Vec<PathBuf>, Vec<String>) {
     (out, errors)
 }
 
-/// Full resolution, as shown apart from size and rotation. `at` is where a video stands.
-fn image(store: &Store, item: &Item, m: &Media, at: f64) -> Result<image::RgbaImage, String> {
-    let mut img = match m.kind {
+/// The whole picture in full resolution. `at` is where a video stands.
+fn whole(store: &Store, m: &Media, at: f64) -> Result<image::DynamicImage, String> {
+    Ok(match m.kind {
         MediaKind::Image => match media::decode_image(&*store.bytes(&m.hash)?) {
             Ok(i) => i,
             Err(_) => media::still_with_ffmpeg(&store.file(&m.hash)?, None, 0.0)?,
@@ -110,7 +111,15 @@ fn image(store: &Store, item: &Item, m: &Media, at: f64) -> Result<image::RgbaIm
             media::unmultiply(&mut p.rgba);
             image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(p.width, p.height, p.rgba).ok_or("The picture is broken")?)
         }
-    };
+    })
+}
+pub fn original(store: &Store, m: &Media, at: f64) -> Result<image::RgbaImage, String> {
+    whole(store, m, at).map(image::DynamicImage::into_rgba8)
+}
+
+/// Full resolution, as shown apart from size and rotation.
+fn image(store: &Store, item: &Item, m: &Media, at: f64) -> Result<image::RgbaImage, String> {
+    let mut img = whole(store, m, at)?;
     let (w, h) = (img.width() as f32, img.height() as f32);
     if item.cropped() {
         let c = item.crop;
@@ -210,8 +219,13 @@ pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, form: Form) -> 
             _ => {}
         }
         if out.text.is_none() {
-            let notes: Vec<&str> = picks.iter().filter_map(|p| if let Content::Note(t) = &p.item.content { Some(t.as_str()) } else { None }).collect();
-            out.text = (!notes.is_empty()).then(|| notes.join("\n\n"));
+            let words = |p: &Pick| match &p.item.content {
+                Content::Note(t) => Some(t.clone()),
+                Content::Palette(c) => Some(c.iter().map(|c| hex(*c)).collect::<Vec<_>>().join("\n")),
+                Content::Media(_) => None,
+            };
+            let texts: Vec<String> = picks.iter().filter_map(words).collect();
+            out.text = (!texts.is_empty()).then(|| texts.join("\n\n"));
         }
     }
     let mut from = Vec::new();

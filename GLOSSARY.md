@@ -5,10 +5,13 @@ One row per concept. Code names are generic and stable. UI names can change.
 | UI name | Code name | Where defined | Notes / old names |
 | --- | --- | --- | --- |
 | Board | `Board` | src/board.rs | What a `.refboard` file holds |
-| Item | `Item` | src/board.rs | One thing on the board: placed media or a note |
+| Item | `Item` | src/board.rs | One thing on the board: placed media, a note or a palette |
 | Media | `Media` | src/board.rs | The file behind an item. The same file is stored once, however many items show it |
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
 | Note | `Content::Note` | src/board.rs | Text on the board |
+| Palette | `Content::Palette` | src/palette.rs | A card with colours on the board. Click a colour to copy its hex, drag it to move it |
+| Pick colors | `Action::PickColors`, `Dropper` | src/dropper.rs | I, as in Create. Click for one colour, swipe for up to six, Shift for more. The palette then follows the pointer until a click |
+| Remove color | `Action::RemoveColor` | src/dropper.rs | In the menu on a colour |
 | Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | Has a canvas of its own, which one goes into. Was a frame around items until 2026-12-26 |
 | Tile | `Folder::tile` | src/board/folders.rs, src/folderview.rs | A folder as seen from outside: a fan of up to five photos, and no larger than that. Had the name and the count under it until 2026-12-26 |
 | Canvas | `FolderId`, `Board::at` | src/board/folders.rs | The board itself (0) or the inside of a folder. `Board::at` is the one we are on |
