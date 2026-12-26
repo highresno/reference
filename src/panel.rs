@@ -1,10 +1,12 @@
 //! The media panel: everything on the board in a list along the right side. Its edge is dragged to
-//! make it wider or narrower, and far enough in only a faint line is left of it.
+//! make it wider or narrower, and far enough in it is gone. Nothing is
+//! left to click by accident: the key or the menu brings it back.
 
 use crate::app::App;
 use crate::board::{ItemId, MediaKind};
 use crate::canvas::Gesture;
 use crate::chrome::{elide, field, matches};
+use crate::keymap::Action;
 use crate::theme::{self, S1, S2, Tokens, icon};
 use egui::{
     Align2, Area, Color32, CursorIcon, Id, LayerId, Mesh, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, UiBuilder, ViewportCommand, pos2, vec2,
@@ -13,16 +15,8 @@ use egui::{
 const HINT: &str = "Search media";
 const NOTHING: &str = "Nothing found";
 
-/// What is left of the panel when it is shut: a faint line on top of the pictures, wider when it lights up.
-const LINE: f32 = 3.0;
-const LINE_LIT: f32 = 5.0;
-const FAINT: f32 = 0.3;
-/// How far from the side of the window the line can be taken hold of.
-const GRIP: f32 = 18.0;
 /// The pointer moves this far before a press is a drag.
 const DRAG_START: f32 = 3.0;
-/// The outermost part of that still resizes the window.
-const WINDOW_PART: f32 = 3.0;
 const NARROWEST: f32 = 132.0;
 /// Dragged in further than this it shuts.
 const SHUTS: f32 = 80.0;
@@ -30,8 +24,6 @@ const SHUTS: f32 = 80.0;
 const FOR_PICTURES: f32 = 240.0;
 /// A thumbnail is at least this wide. More room gives more columns.
 const THUMBNAIL: f32 = 104.0;
-/// The line lights up when the pointer is this close.
-const NEAR: f32 = 56.0;
 /// How far beside the edge it can still be taken hold of.
 const REACH: f32 = 8.0;
 
@@ -49,7 +41,7 @@ pub struct Panel {
     filter: Filter,
     find: String,
     press: Option<(ItemId, Pos2)>,
-    /// Where the edge was pressed, until that is a drag or a click.
+    /// Where the edge was pressed, until that is a drag.
     held: Option<Pos2>,
     drag: Option<Drag>,
     /// Its width when the user opened it in a window that is too small for the width it had.
@@ -81,7 +73,7 @@ fn dragged(width: f32, window: f32) -> Option<f32> {
     let most = widest(window);
     (width >= SHUTS.min(most)).then(|| width.clamp(NARROWEST.min(most), most))
 }
-/// How wide a panel that should be open really is. None when only the line has room.
+/// How wide a panel that should be open really is. None when there is no room for it.
 fn open_width(wanted: f32, squeezed: Option<f32>, window: f32) -> Option<f32> {
     let wanted = wanted.max(NARROWEST);
     if fits(wanted, window) { Some(wanted) } else { squeezed.map(|w| w.min(widest(window))) }
@@ -106,7 +98,7 @@ impl App {
     fn panel_shown(&self) -> bool {
         !self.clean && !self.doc.board.items().is_empty()
     }
-    /// What the panel takes from the pictures. The line takes nothing.
+    /// What the panel takes from the pictures.
     pub fn panel_takes(&self, area: Rect) -> f32 {
         self.panel_width(area).filter(|_| self.panel_shown()).unwrap_or(0.0)
     }
@@ -136,8 +128,9 @@ impl App {
         }
         if let Some(width) = self.panel_width(area) {
             self.open_panel(area, width, t);
+            self.panel_edge(area, width, t);
         }
-        self.panel_edge(area, t);
+        self.drag_edge(area);
     }
 
     /// Decided together with the canvas, so that a press never goes to both, or to neither.
@@ -148,70 +141,61 @@ impl App {
         }
     }
 
-    /// The edge of the open panel, or the line: what is dragged, and what a click opens.
-    fn panel_edge(&mut self, area: Rect, t: &'static Tokens) {
-        let open = self.panel_width(area);
-        let x = area.max.x - open.unwrap_or(0.0);
-        let reach = Rect::from_x_y_ranges(if open.is_some() { x - REACH..=x + REACH } else { x - GRIP..=x }, area.y_range());
+    /// The edge of the open panel, wider to take hold of than it looks.
+    fn panel_edge(&self, area: Rect, width: f32, t: &'static Tokens) {
+        let x = area.max.x - width;
+        let reach = Rect::from_x_y_ranges(x - REACH..=x + REACH, area.y_range());
         let id = edge_layer().id;
         // above the panel, also after a click in that
-        self.ctx.move_to_top(LayerId::new(Order::Middle, id));
-        let calm = matches!(self.canvas.gesture, Gesture::None) && !self.chrome.modal();
-        let pointer = self.ctx.input(|i| i.pointer.latest_pos());
-        Area::new(id).order(Order::Middle).fixed_pos(reach.min).constrain(false).show(&self.ctx.clone(), |ui| {
+        self.ctx.move_to_top(edge_layer());
+        Area::new(id).order(Order::Middle).fixed_pos(reach.min).constrain(false).show(&self.ctx, |ui| {
             ui.set_min_size(reach.size());
             let r = ui.interact(reach, id.with("drag"), Sense::click_and_drag());
-            let near = calm && if open.is_some() { r.hovered() } else { pointer.is_some_and(|p| area.contains(p) && p.x > area.max.x - NEAR) };
-            let lit = self.ctx.animate_bool_with_time(id.with("lit"), near || self.panel.dragging(), theme::FADE_TIME);
-            if open.is_some() {
-                ui.painter().vline(x, area.y_range(), Stroke::new(1.0, t.border));
-                ui.painter().vline(x, area.y_range(), Stroke::new(3.0, t.accent.gamma_multiply(lit)));
-            } else {
-                let line = Rect::from_min_max(pos2(x - egui::lerp(LINE..=LINE_LIT, lit), area.min.y), area.max);
-                ui.painter().rect_filled(line, 0.0, t.muted.gamma_multiply(FAINT).lerp_to_gamma(t.accent, lit));
-            }
-
-            // the window can still be made larger from its own edge and corners
-            let from = self.panel.held.or(pointer);
-            let window = from.and_then(|p| self.window_edge(area, p)).filter(|d| match d {
-                egui::ResizeDirection::East => open.is_none() && from.is_some_and(|p| p.x > area.max.x - WINDOW_PART),
-                _ => true,
-            });
-            if r.hovered() || self.panel.dragging() {
-                self.ctx.set_cursor_icon(match window {
-                    Some(d) if !self.panel.dragging() => crate::canvas::resize_icon(d),
-                    _ => CursorIcon::ResizeHorizontal,
-                });
-            }
-            let down = self.ctx.input(|i| i.pointer.primary_down());
-            if let (Some(from), Some(p)) = (self.panel.held, pointer) {
-                if (p - from).length() > DRAG_START {
-                    self.panel.held = None;
-                    if let Some(d) = window {
-                        self.ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
-                    } else {
-                        self.panel.drag = Some(Drag { grip: x - from.x, before: self.prefs.panel_width });
-                    }
-                } else if !down {
-                    self.panel.held = None;
-                    if open.is_none() {
-                        self.toggle_panel(area);
-                        self.ctx.request_repaint();
-                    }
-                }
-            }
-            if let (Some(drag), Some(p)) = (self.panel.drag, pointer) {
-                self.drag_panel(area, area.max.x - (p.x + drag.grip), drag.before);
-                if self.panel_width(area) != open {
-                    // the pictures move along in the next frame
-                    self.ctx.request_repaint();
-                }
-                if !down {
-                    self.panel.drag = None;
-                    self.prefs.save();
-                }
+            let calm = matches!(self.canvas.gesture, Gesture::None) && !self.chrome.modal();
+            let lit = self.ctx.animate_bool_with_time(id.with("lit"), calm && r.hovered() || self.panel.dragging(), theme::FADE_TIME);
+            ui.painter().vline(x, area.y_range(), Stroke::new(1.0, t.border));
+            ui.painter().vline(x, area.y_range(), Stroke::new(3.0, t.accent.gamma_multiply(lit)));
+            if r.hovered() {
+                let end = r.hover_pos().and_then(|p| self.window_edge(area, p));
+                self.ctx.set_cursor_icon(end.map_or(CursorIcon::ResizeHorizontal, crate::canvas::resize_icon));
             }
         });
+    }
+
+    /// Goes on while the panel is gone, so that it can be pulled out again before the button is let go.
+    fn drag_edge(&mut self, area: Rect) {
+        let (pointer, down) = self.ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
+        if let (Some(from), Some(p)) = (self.panel.held, pointer) {
+            if (p - from).length() > DRAG_START {
+                self.panel.held = None;
+                // the window is still made larger from where its own edge crosses this one
+                if let Some(d) = self.window_edge(area, from) {
+                    self.ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
+                } else {
+                    self.panel.drag = Some(Drag { grip: area.max.x - self.panel_takes(area) - from.x, before: self.prefs.panel_width });
+                }
+            } else if !down {
+                self.panel.held = None;
+            }
+        }
+        if let (Some(drag), Some(p)) = (self.panel.drag, pointer) {
+            self.ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+            let was = self.panel_width(area);
+            self.drag_panel(area, area.max.x - (p.x + drag.grip), drag.before);
+            if self.panel_width(area) != was {
+                // the pictures move along in the next frame
+                self.ctx.request_repaint();
+            }
+            if !down {
+                self.panel.drag = None;
+                self.prefs.save();
+                if !self.prefs.panel {
+                    // nothing on the screen tells how to get it back
+                    let key = self.keymap.label(Action::Panel);
+                    self.say(if key.is_empty() { "The media panel is in the right-click menu".into() } else { format!("{key} opens the media panel") });
+                }
+            }
+        }
     }
 
     fn open_panel(&mut self, area: Rect, width: f32, t: &'static Tokens) {
@@ -363,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn in_a_small_window_only_the_line_is_left() {
+    fn in_a_small_window_it_is_gone() {
         assert_eq!(open_width(248.0, None, 960.0), Some(248.0));
         assert_eq!(open_width(248.0, None, 400.0), None);
         // unless the user opens it there
