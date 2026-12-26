@@ -12,6 +12,9 @@ mod other;
 #[cfg(not(windows))]
 pub use other::*;
 
+mod drives;
+pub use drives::{Drive, drives, look_at_drive};
+
 /// What another program hands us, by paste or by drop. Several forms of the same thing at once.
 #[derive(Default, Debug)]
 pub struct Incoming {

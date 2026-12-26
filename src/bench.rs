@@ -235,7 +235,36 @@ impl App {
                 b.picture(&self.ctx, "5-search");
                 b.next();
             }
-            14 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
+            14 => {
+                self.chrome.close();
+                self.ask_save();
+                b.next();
+            }
+            // the file window: saving where this board lies, then adding from where its pictures came from
+            15 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+                let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
+                b.say(format!("saving in {about}"));
+                b.expect(about.contains("Project with ") && about.contains("name \"Board\""), "the board is suggested where it lies");
+                b.picture(&self.ctx, "7-save");
+                b.next();
+            }
+            16 if t > 0.3 => {
+                self.chrome.files.close();
+                let from = self.doc.store.all_media().iter().find_map(|m| m.source.clone()).map(PathBuf::from);
+                if let Some(d) = from.as_ref().and_then(|p| p.parent()) {
+                    self.prefs.explorer.pins = vec![d.into()];
+                    self.chrome.files.from = Some(d.into());
+                }
+                self.ask_files();
+                b.next();
+            }
+            17 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+                let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
+                b.expect(!about.contains("with 0 entries"), &format!("adding from {about}"));
+                b.picture(&self.ctx, "8-add");
+                b.next();
+            }
+            18 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
                 b.say(if b.failed { "RESULT failed".into() } else { "RESULT ok".into() });
                 let code = i32::from(b.failed);
                 self.on_exit_now();

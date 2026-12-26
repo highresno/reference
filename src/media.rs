@@ -27,9 +27,9 @@ const CACHED: [u32; 2] = [512, 2048];
 /// Largest picture of a vector file.
 pub const VECTOR_MAX: u32 = 8192;
 
-const VIDEO: &[&str] = &["mp4", "mov", "webm", "mkv", "avi", "m4v", "wmv", "mpg", "mpeg", "mxf", "ts", "m2ts", "flv", "ogv", "3gp", "gifv"];
+pub const VIDEO: &[&str] = &["mp4", "mov", "webm", "mkv", "avi", "m4v", "wmv", "mpg", "mpeg", "mxf", "ts", "m2ts", "flv", "ogv", "3gp", "gifv"];
 /// Still pictures the bundled ffmpeg reads for us.
-const VIA_FFMPEG: &[&str] = &["avif", "heic", "heif", "jxl", "psd", "jp2", "dpx"];
+pub const VIA_FFMPEG: &[&str] = &["avif", "heic", "heif", "jxl", "psd", "jp2", "dpx"];
 
 // ---------- what is it ----------
 
@@ -200,7 +200,7 @@ fn decoder(bytes: &[u8]) -> Result<impl ImageDecoder + '_> {
     r.into_decoder().map_err(err)
 }
 
-fn image_size(bytes: &[u8]) -> Result<(u32, u32, bool)> {
+pub fn image_size(bytes: &[u8]) -> Result<(u32, u32, bool)> {
     let mut d = decoder(bytes)?;
     let (w, h) = d.dimensions();
     let turned = matches!(
@@ -307,11 +307,17 @@ fn cache_file(hash: &str, side: u32, alpha: bool) -> PathBuf {
     paths::sub("cache").join(format!("{}-{side}.{}", &hash[..32.min(hash.len())], if alpha { "png" } else { "jpg" }))
 }
 
-fn write_cache(p: &Pixels, media: &Media, side: u32) {
-    let to = cache_file(&media.hash, side, media.alpha);
+pub fn read_cache(hash: &str, side: u32) -> Option<Pixels> {
+    let bytes = [false, true].into_iter().find_map(|alpha| std::fs::read(cache_file(hash, side, alpha)).ok())?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    Some(Pixels { width: img.width(), height: img.height(), rgba: img.into_rgba8().into_raw() })
+}
+
+pub fn write_cache(p: &Pixels, hash: &str, alpha: bool, side: u32) {
+    let to = cache_file(hash, side, alpha);
     let part = to.with_extension(format!("{:?}", std::thread::current().id()));
     let mut out = Vec::new();
-    let done = if media.alpha {
+    let done = if alpha {
         // stored multiplied, read back the same way
         use image::ImageEncoder;
         use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -326,11 +332,11 @@ fn write_cache(p: &Pixels, media: &Media, side: u32) {
 }
 
 /// Decoding many huge originals at once would fill the memory: they wait for each other.
-struct Room(u64);
+pub struct Room(u64);
 static IN_USE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 const ROOM: u64 = 1200 << 20;
 impl Room {
-    fn take(bytes: u64) -> Self {
+    pub fn take(bytes: u64) -> Self {
         let mut used = IN_USE.0.lock().unwrap_or_else(|e| e.into_inner());
         while *used > 0 && *used + bytes > ROOM {
             used = IN_USE.1.wait(used).unwrap_or_else(|e| e.into_inner());
@@ -393,7 +399,7 @@ pub fn picture(store: &Store, media: &Media, side: u32) -> Result<Pixels> {
         }
         let (tw, th) = fit(media.width, media.height, tier);
         p = resize(&p, tw, th, fir::FilterType::CatmullRom)?;
-        write_cache(&p, media, tier);
+        write_cache(&p, &media.hash, media.alpha, tier);
         if side == tier {
             best = Some(Pixels { width: p.width, height: p.height, rgba: p.rgba.clone() });
         }
@@ -537,6 +543,18 @@ fn render_pdf(bytes: &[u8], w: u32, h: u32) -> Result<Pixels> {
         let map = hayro::render(page, &hayro::hayro_interpret::InterpreterSettings::default(), &settings);
         Ok(Pixels { width: w, height: h, rgba: map.data_as_u8_slice().to_vec() })
     })
+}
+
+/// The picture of a vector file that is not on a board, `side` pixels on its longest side.
+pub fn vector_picture(bytes: &[u8], ext: &str, side: u32) -> Result<Pixels> {
+    if ext.starts_with("svg") {
+        let size = svg_tree(bytes)?.size();
+        let (w, h) = fit(size.width(), size.height(), side);
+        return render_svg(bytes, w, h);
+    }
+    let (w, h) = pdf_size(bytes)?;
+    let (w, h) = fit(w, h, side);
+    render_pdf(bytes, w, h)
 }
 
 /// SVG as PDF, for programs that only take that from the clipboard.

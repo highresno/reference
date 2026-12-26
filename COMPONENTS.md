@@ -21,3 +21,7 @@
 | Something on a canvas, also one seen from outside | `App::draw_unit` | src/folderview.rs |
 | Ground behind the things on a canvas | `App::draw_plate` | src/folderview.rs |
 | Message with buttons in the corner | `Card` | src/update/mod.rs, view.rs |
+| One choice of a few, side by side | `choice` | src/chrome.rs |
+| Picture in a tile, with icon while it is not there | `tile_picture` | src/chrome.rs |
+| Anything about finding or naming a file | `Explorer` through `App::ask_save`, `ask_open`, `ask_files`, `ask_lost` | src/explorer, src/files.rs |
+| Small picture of a file on disk | `thumbnail::make` | src/thumbnail.rs |

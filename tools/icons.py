@@ -31,12 +31,24 @@ ICONS = [
     ("FILE", "File02"),
     ("OPACITY", "Blend"),
     ("SOLO", "Focus"),
-    ("FOLDER", "Folder01"),  # not used now
+    ("FOLDER", "Folder01"),
     ("DOWN", "ArrowDown01"),
     ("RIGHT", "ArrowRight01"),
     ("PLAY", "Play"),
     ("CHECK", "Tick02"),
     ("BACK", "ArrowLeft01"),
+    ("UP", "ArrowUp02"),
+    ("SEARCH", "Search01"),
+    ("GRID", "GridView"),
+    ("LIST", "ListView"),
+    ("OPTIONS", "PreferenceHorizontal"),
+    ("NEW_FOLDER", "FolderAdd"),
+    ("DRIVE", "HardDrive"),
+    ("OFFLINE", "CloudOff"),
+    ("UNPIN", "PinOff"),
+    ("PLUS", "PlusSign"),
+    ("WARNING", "Alert02"),
+    ("PLACES", "SidebarLeft01"),
 ]
 FIRST = 0xE000
 GRID = 24

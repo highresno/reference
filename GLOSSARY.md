@@ -34,3 +34,8 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Updates | `Updates` | src/update | In the right-click menu of the empty board; was a round button in the bar until 2026-12-25. Stable is `main`, Experimental is `experimental` |
 | Update home | `paths::home` | src/paths.rs | `%LOCALAPPDATA%\ReferenceApp`, made by tools/setup.ps1 |
 | Launcher | `reference-launcher` | launcher/ | Starts the app and swaps versions while it is closed |
+| Save, Open board, Add files, Find missing file | `Explorer`, `Files` | src/explorer, src/files.rs | The file window. One window for all four; knows nothing about boards, so that other apps can use it (`Host` says what is this app's own). Was the Save popup and the Windows dialogs until 2026-12-26 |
+| Pin | `Settings::pins` | src/explorer/view/places.rs | A folder kept on the left side of the file window, under the app's name. Only in this app. Not "Always on top", which has the same icon |
+| Drives | `Drive` | src/platform/drives.rs | Also remembered network drives that do not answer |
+| Next / lower version | `name::version` | src/explorer/name.rs | `v02` at the end of the name |
+| Show all subfolders at once | `Explorer::flat` | src/explorer/list.rs | |

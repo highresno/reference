@@ -162,6 +162,16 @@ fn load(db: &Connection) -> Result<(BoardState, HashMap<String, Arc<Media>>)> {
     Ok((state, media))
 }
 
+/// The files behind the first pictures on a board that is not open, without disturbing it.
+pub fn peek(board: &Path, most: usize, wanted: impl Fn(&Media) -> bool) -> Result<Vec<Vec<u8>>> {
+    const LARGEST: u64 = 60 << 20;
+    let db = open_read(board, true)?;
+    let (state, media) = load(&db)?;
+    let mut seen = HashSet::new();
+    let hashes = state.items.iter().filter_map(|i| i.media()).filter(|h| media.get(*h).is_some_and(|m| m.linked.is_none() && m.bytes < LARGEST && wanted(m)));
+    Ok(hashes.filter(|h| seen.insert(*h)).take(most).filter_map(|h| db.query_row("SELECT data FROM media WHERE hash=?1", [h], |r| r.get::<_, Vec<u8>>(0)).ok()).collect())
+}
+
 fn fresh_work() -> PathBuf {
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     paths::sub("work").join(format!("{stamp:x}-{}.{EXTENSION}", std::process::id()))
