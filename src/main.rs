@@ -113,6 +113,7 @@ fn main() -> eframe::Result {
         if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
             // the driver path every Windows machine has, and the one that is tested
             setup.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
+            setup.native_adapter_selector = Some(std::sync::Arc::new(seethrough::choose));
         }
         setup.device_descriptor = std::sync::Arc::new(|adapter| wgpu::DeviceDescriptor {
             label: Some("reference"),

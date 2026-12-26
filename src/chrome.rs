@@ -29,6 +29,7 @@ pub mod label {
     pub const RESET_KEY: &str = "Reset";
     pub const SWAP_KEYS: &str = "Swap";
     pub const BACKGROUND_ONLY: &str = "Background only";
+    pub const NO_BACKGROUND_ONLY: &str = "Background only needs DirectX 12";
     pub const OPACITY_SHORT: &str = "Opacity";
     pub const END_SOLO: &str = "End solo";
     pub const LIGHT_MODE: &str = "Light mode";
@@ -450,6 +451,8 @@ impl App {
                                     }
                                 });
                             });
+                        } else {
+                            ui.label(RichText::new(label::NO_BACKGROUND_ONLY).font(theme::sans(theme::TEXT_SM)).color(t.muted));
                         }
                         line(ui, t);
                         if row(ui, t, command(Action::ClickThrough).name, "", true, false).clicked() {

@@ -38,6 +38,23 @@ pub struct SeeThrough {
     /// The bar shows itself until then.
     pub hello: f64,
 }
+/// The graphics card and the way to it. Left to itself the library takes Vulkan on some machines, and then the window
+/// can't be see-through. A real card comes before one that is only software.
+pub fn choose(adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
+    let fits = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)));
+    fits.min_by_key(|a| rank(a.get_info().backend, a.get_info().device_type)).cloned().ok_or_else(|| "No graphics card can show the window".into())
+}
+fn rank(backend: wgpu::Backend, kind: wgpu::DeviceType) -> (bool, bool, u8) {
+    use wgpu::DeviceType::*;
+    let slower = match kind {
+        DiscreteGpu => 0,
+        IntegratedGpu => 1,
+        VirtualGpu => 2,
+        _ => 3,
+    };
+    (kind == Cpu, backend != wgpu::Backend::Dx12, slower)
+}
+
 impl SeeThrough {
     pub fn new(state: &egui_wgpu::RenderState) -> Self {
         // on Windows only DX12 can hand over a frame with alpha
@@ -136,6 +153,15 @@ fn pipeline(state: &egui_wgpu::RenderState) -> wgpu::RenderPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dx12_is_chosen_whenever_a_real_card_has_it() {
+        use wgpu::{Backend::*, DeviceType::*};
+        let best = |all: &[(wgpu::Backend, wgpu::DeviceType)]| all.iter().copied().min_by_key(|a| rank(a.0, a.1)).unwrap();
+        assert_eq!(best(&[(Vulkan, DiscreteGpu), (Vulkan, IntegratedGpu), (Dx12, IntegratedGpu), (Dx12, DiscreteGpu), (Dx12, Cpu)]), (Dx12, DiscreteGpu));
+        assert_eq!(best(&[(Vulkan, DiscreteGpu), (Dx12, Cpu)]), (Vulkan, DiscreteGpu));
+        assert_eq!(best(&[(Vulkan, Cpu), (Dx12, Cpu)]), (Dx12, Cpu));
+    }
 
     #[test]
     fn the_bar_stays_when_all_else_is_gone() {
