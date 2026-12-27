@@ -12,6 +12,14 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Palette | `Content::Palette` | src/palette.rs | A card with colours on the board. Click a colour to copy its hex, drag it to move it |
 | Pick colors | `Action::PickColors`, `Dropper` | src/dropper.rs | I, as in Create. Click for one colour, swipe for up to six, Shift for more. The palette then follows the pointer until a click |
 | Remove color | `Action::RemoveColor` | src/dropper.rs | In the menu on a colour |
+| Drawing | `Ink`, `Item::ink` | src/ink/mod.rs, src/board/drawn.rs | What is drawn on a picture, with every step of it. Saved in the board file. The undo of the board never touches it |
+| Drawing on the board | `Content::Drawing` | src/board/drawn.rs | Lines on the empty board: a thing of its own, exactly as large as its lines, and picked by them |
+| Line | `Stroke` | src/ink/mod.rs, raster.rs | One stroke of the pen or the eraser, in the units of what it lies on |
+| Step, version | `Step`, `Ink::enter` | src/ink/mod.rs | Drawing on from an earlier step makes a new version; the old one stays, behind the branch icon on the bar |
+| Round | `Ink::start_round` | src/ink/mod.rs | From the pen is taken up until it is put away. Has a time under it on the bar |
+| Pen, eraser | `Pen`, `Tool` | src/ink/pen.rs | B and E. Esc puts them away. Ctrl+Z goes back in the drawing meanwhile |
+| Color and pen settings | `pen::Panel`, `pen::Settings` | src/ink/bar.rs, colour.rs | Right-click with the pen |
+| Delete history | `Action::WipeKeep`, `WipeAll` | src/ink/pen.rs | The drawing stays or goes too. Undo has it back until the board is closed |
 | Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | Has a canvas of its own, which one goes into. Was a frame around items until 2026-12-26 |
 | Tile | `Folder::tile` | src/board/folders.rs, src/folderview.rs | A folder as seen from outside: a fan of up to five photos, and no larger than that. Had the name and the count under it until 2026-12-26 |
 | Canvas | `FolderId`, `Board::at` | src/board/folders.rs | The board itself (0) or the inside of a folder. `Board::at` is the one we are on |

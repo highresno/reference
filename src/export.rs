@@ -1,6 +1,8 @@
 //! From the board to other programs: files for dragging and copying, and what goes on the clipboard.
 
 use crate::board::{Content, Folder, Item, Media, MediaKind, union};
+use crate::ink::raster::{self, Plane};
+use crate::ink::{Ink, InkId, Strokes};
 use crate::media::{self, Pixels};
 use crate::palette::hex;
 use crate::paths;
@@ -23,6 +25,10 @@ pub enum Form {
     Image,
     File,
     Outlines,
+    /// The picture without what is drawn on it.
+    Plain,
+    /// What is drawn on it, as large as the picture.
+    Ink,
 }
 
 /// One item to hand out.
@@ -31,8 +37,16 @@ pub struct Pick {
     /// As it is seen from the canvas it was picked on, also when it lies in a folder there.
     pub seen: Item,
     pub media: Option<Arc<Media>>,
+    /// What is drawn on it, as far as it shows.
+    pub ink: Option<Strokes>,
     /// Where its video stands.
     pub at: f64,
+}
+impl Pick {
+    /// Notes and palettes have none.
+    fn has_file(&self) -> bool {
+        self.media.is_some() || self.item.is_drawing() && self.ink.is_some()
+    }
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -44,9 +58,10 @@ fn changed(item: &Item) -> bool {
 }
 
 /// The original as it is, not a new file made from it.
-fn untouched(item: &Item, m: &Media) -> bool {
+fn untouched(p: &Pick, m: &Media) -> bool {
+    let item = &*p.item;
     match m.kind {
-        MediaKind::Image => !changed(item) && !RARE.contains(&m.ext.as_str()),
+        MediaKind::Image => !changed(item) && p.ink.is_none() && !RARE.contains(&m.ext.as_str()),
         // a page of a PDF is not cut: that would need it drawn anew
         MediaKind::Vector => !changed(item) || !m.ext.starts_with("svg"),
         MediaKind::Video | MediaKind::Animation => !changed(item),
@@ -55,12 +70,24 @@ fn untouched(item: &Item, m: &Media) -> bool {
 }
 
 /// The item as a file: the untouched original, or a new one with what you see.
-fn file(store: &Store, item: &Item, m: &Media, picture: Option<&OfferImage>) -> Result<PathBuf, String> {
-    if untouched(item, m) {
+fn file(store: &Store, p: &Pick, picture: Option<&OfferImage>) -> Result<PathBuf, String> {
+    let item = &*p.item;
+    let made = || match picture {
+        Some(p) => Ok(p.png.clone()),
+        None => png(&image(store, p, Show::All)?),
+    };
+    let Some(m) = &p.media else {
+        return write_once(&store.give_folder(), &format!("{}.png", crate::paths::safe_name(&item.name)), &made()?);
+    };
+    if untouched(p, m) {
         return store.give(&m.hash);
     }
     let stem = Path::new(&m.name).file_stem().unwrap_or_default().to_string_lossy();
-    let stem = if changed(item) { format!("{stem} crop") } else { stem.into_owned() };
+    let stem = match (changed(item), p.ink.is_some() && m.kind == MediaKind::Image) {
+        (_, true) => format!("{stem} drawing"),
+        (true, _) => format!("{stem} crop"),
+        _ => stem.into_owned(),
+    };
     let folder = store.give_folder();
     match m.kind {
         MediaKind::Vector => write_once(&folder, &format!("{stem}.svg"), media::cut_svg(&*store.bytes(&m.hash)?, item)?.as_bytes()),
@@ -73,13 +100,7 @@ fn file(store: &Store, item: &Item, m: &Media, picture: Option<&OfferImage>) -> 
             }
             write_once(&folder, &format!("{stem}.{ext}"), &std::fs::read(&made).map_err(err)?)
         }
-        _ => {
-            let png = match picture {
-                Some(p) => p.png.clone(),
-                None => png(&image(store, item, m, 0.0)?)?,
-            };
-            write_once(&folder, &format!("{stem}.png"), &png)
-        }
+        _ => write_once(&folder, &format!("{stem}.png"), &made()?),
     }
 }
 
@@ -87,8 +108,10 @@ fn file(store: &Store, item: &Item, m: &Media, picture: Option<&OfferImage>) -> 
 pub fn files(store: &Store, picks: &[Pick]) -> (Vec<PathBuf>, Vec<String>) {
     let (mut out, mut errors) = (Vec::new(), Vec::new());
     for p in picks {
-        let Some(m) = &p.media else { continue };
-        match file(store, &p.item, m, None) {
+        if !p.has_file() {
+            continue;
+        }
+        match file(store, p, None) {
             Ok(f) => out.push(f),
             Err(e) => errors.push(format!("{}: {e}", p.item.name)),
         }
@@ -117,9 +140,39 @@ pub fn original(store: &Store, m: &Media, at: f64) -> Result<image::RgbaImage, S
     whole(store, m, at).map(image::DynamicImage::into_rgba8)
 }
 
+/// What of a picture that is drawn on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Show {
+    All,
+    Plain,
+    Ink,
+}
+/// Pixels for one unit of the board, for what has no pixels of its own.
+const SHARP: f32 = 3.0;
+const VECTOR: f32 = 2048.0;
+
 /// Full resolution, as shown apart from size and rotation.
-fn image(store: &Store, item: &Item, m: &Media, at: f64) -> Result<image::RgbaImage, String> {
-    let mut img = whole(store, m, at)?;
+fn image(store: &Store, p: &Pick, show: Show) -> Result<image::RgbaImage, String> {
+    let item = &*p.item;
+    let mut img = match &p.media {
+        Some(m) if show == Show::Ink => {
+            let k = if m.kind == MediaKind::Vector { VECTOR / m.width.max(m.height).max(1.0) } else { 1.0 };
+            let side = |v: f32| ((v * k).round() as u32).max(1);
+            image::DynamicImage::new_rgba8(side(m.width), side(m.height))
+        }
+        Some(m) => whole(store, m, p.at)?,
+        None => {
+            let k = (SHARP * item.sx.abs()).min(LARGEST / 2.0 / item.w.max(item.h).max(1e-3)).max(1.0 / item.w.min(item.h).max(1e-3));
+            let side = |v: f32| ((v * k).ceil() as u32).clamp(1, LARGEST as u32);
+            image::DynamicImage::new_rgba8(side(item.w), side(item.h))
+        }
+    };
+    if let Some(ink) = p.ink.as_ref().filter(|_| show != Show::Plain) {
+        let plane = Plane { min: item.origin(), k: img.width() as f32 / item.w, w: img.width() as usize, h: img.height() as usize };
+        let mut under = img.into_rgba8();
+        lay(&mut under, &raster::picture(plane, ink));
+        img = image::DynamicImage::ImageRgba8(under);
+    }
     let (w, h) = (img.width() as f32, img.height() as f32);
     if item.cropped() {
         let c = item.crop;
@@ -134,17 +187,36 @@ fn image(store: &Store, item: &Item, m: &Media, at: f64) -> Result<image::RgbaIm
     Ok(img.into_rgba8())
 }
 
+/// A drawing, premultiplied, over a picture that is not.
+fn lay(under: &mut image::RgbaImage, ink: &Pixels) {
+    for (u, i) in under.pixels_mut().zip(ink.rgba.as_chunks::<4>().0) {
+        if i[3] == 0 {
+            continue;
+        }
+        let (a, b) = (f32::from(i[3]) / 255.0, f32::from(u.0[3]) / 255.0);
+        let out = a + b * (1.0 - a);
+        for (n, c) in u.0.iter_mut().take(3).enumerate() {
+            *c = ((f32::from(i[n]) + f32::from(*c) * b * (1.0 - a)) / out).round() as u8;
+        }
+        u.0[3] = (out * 255.0).round() as u8;
+    }
+}
+
 /// Several items as one picture, laid out as on the board. Notes are left out.
-fn together(store: &Store, picks: &[(&Pick, &Arc<Media>)]) -> Result<image::RgbaImage, String> {
+fn together(store: &Store, picks: &[&Pick], show: Show) -> Result<image::RgbaImage, String> {
     use resvg::tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
-    let bounds = union(picks.iter().map(|(p, _)| p.seen.bounds())).ok_or("Nothing to copy")?;
+    let bounds = union(picks.iter().map(|p| p.seen.bounds())).ok_or("Nothing to copy")?;
     // as sharp as the sharpest of them
-    let native = |i: &Item, m: &Media| if m.kind == MediaKind::Vector { 2048.0 / (i.w * i.sx.abs()).max(i.h * i.sy.abs()) } else { 1.0 / i.sx.abs().min(i.sy.abs()).max(1e-3) };
-    let k = picks.iter().map(|(p, m)| native(&p.seen, m)).fold(0.0, f32::max).min(LARGEST / bounds.width().max(bounds.height()));
+    let native = |p: &Pick| match &p.media {
+        None => SHARP,
+        Some(m) if m.kind == MediaKind::Vector => VECTOR / (p.seen.w * p.seen.sx.abs()).max(p.seen.h * p.seen.sy.abs()),
+        Some(_) => 1.0 / p.seen.sx.abs().min(p.seen.sy.abs()).max(1e-3),
+    };
+    let k = picks.iter().map(|p| native(p)).fold(0.0, f32::max).min(LARGEST / bounds.width().max(bounds.height()));
     let size = bounds.size() * k;
     let mut out = Pixmap::new((size.x.round() as u32).max(1), (size.y.round() as u32).max(1)).ok_or("Too large")?;
-    for (p, m) in picks {
-        let i = image(store, &p.item, m, p.at)?;
+    for p in picks {
+        let i = image(store, p, show)?;
         let (w, h) = (i.width(), i.height());
         let mut pixels = Pixels { width: w, height: h, rgba: i.into_raw() };
         media::premultiply(&mut pixels.rgba);
@@ -176,14 +248,23 @@ fn for_offer(rgba: image::RgbaImage) -> Result<OfferImage, String> {
     Ok(OfferImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw(), png })
 }
 
-pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, form: Form) -> Copied {
+pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, inks: Vec<(InkId, Ink)>, form: Form) -> Copied {
     let media: Vec<(&Pick, &Arc<Media>)> = picks.iter().filter_map(|p| Some((p, p.media.as_ref()?))).collect();
-    if form == Form::Image {
-        let shown: Vec<_> = media.iter().filter(|(_, m)| m.kind != MediaKind::File).copied().collect();
+    if matches!(form, Form::Image | Form::Plain | Form::Ink) {
+        let show = match form {
+            Form::Plain => Show::Plain,
+            Form::Ink => Show::Ink,
+            _ => Show::All,
+        };
+        let there = |p: &&Pick| match &p.media {
+            Some(m) => m.kind != MediaKind::File && (show != Show::Ink || p.ink.is_some()),
+            None => p.item.is_drawing() && p.ink.is_some() && show != Show::Plain,
+        };
+        let shown: Vec<&Pick> = picks.iter().filter(there).collect();
         let picture = match shown.as_slice() {
             [] => return Err("There is no picture in it".into()),
-            [(p, m)] => image(store, &p.item, m, p.at)?,
-            many => together(store, many)?,
+            [p] => image(store, p, show)?,
+            many => together(store, many, show)?,
         };
         return Ok((Offer { image: Some(for_offer(picture)?), ..Default::default() }, None, vec![]));
     }
@@ -207,7 +288,7 @@ pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, form: Form) -> 
                 // never a picture here: a program that got both could take the pixels
                 let bytes = store.bytes(&m.hash)?;
                 if m.ext.starts_with("svg") {
-                    let svg = if untouched(&p.item, m) && m.ext == "svg" { String::from_utf8_lossy(&bytes).into_owned() } else { media::cut_svg(&bytes, &p.item)? };
+                    let svg = if untouched(p, m) && m.ext == "svg" { String::from_utf8_lossy(&bytes).into_owned() } else { media::cut_svg(&bytes, &p.item)? };
                     out.pdf = media::svg_to_pdf(svg.as_bytes()).inspect_err(|e| log::warn!("no PDF form: {e}")).ok();
                     out.svg = Some(svg.clone().into_bytes());
                     out.text = Some(svg);
@@ -215,26 +296,28 @@ pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, form: Form) -> 
                     out.pdf = Some(bytes.to_vec());
                 }
             }
-            [(p, m)] if m.kind == MediaKind::Image => out.image = Some(for_offer(image(store, &p.item, m, 0.0)?)?),
+            [(p, m)] if m.kind == MediaKind::Image => out.image = Some(for_offer(image(store, p, Show::All)?)?),
+            [] if picks.len() == 1 && picks[0].has_file() => out.image = Some(for_offer(image(store, &picks[0], Show::All)?)?),
             _ => {}
         }
         if out.text.is_none() {
             let words = |p: &Pick| match &p.item.content {
                 Content::Note(t) => Some(t.clone()),
                 Content::Palette(c) => Some(c.iter().map(|c| hex(*c)).collect::<Vec<_>>().join("\n")),
-                Content::Media(_) => None,
+                Content::Media(_) | Content::Drawing(_) => None,
             };
             let texts: Vec<String> = picks.iter().filter_map(words).collect();
             out.text = (!texts.is_empty()).then(|| texts.join("\n\n"));
         }
     }
     let mut from = Vec::new();
-    for (p, m) in &media {
-        match file(store, &p.item, m, out.image.as_ref()) {
+    for p in picks.iter().filter(|p| p.has_file()) {
+        match file(store, p, out.image.as_ref()) {
             Ok(f) => {
-                let original = if untouched(&p.item, m) { Ok(f.clone()) } else { store.file(&m.hash) };
-                if let Ok(o) = original {
-                    from.push(((***m).clone(), o));
+                if let Some(m) = &p.media
+                    && let Ok(o) = if untouched(p, m) { Ok(f.clone()) } else { store.file(&m.hash) }
+                {
+                    from.push(((**m).clone(), o));
                 }
                 out.files.push(f);
             }
@@ -246,7 +329,7 @@ pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, form: Form) -> 
     {
         return Err(e.clone());
     }
-    let bundle = (form == Form::All).then(|| Bundle { items: picks.iter().map(|p| (*p.item).clone()).collect(), folders, media: from });
+    let bundle = (form == Form::All).then(|| Bundle { items: picks.iter().map(|p| (*p.item).clone()).collect(), folders, inks, media: from });
     out.own = bundle.as_ref().and_then(|b| serde_json::to_vec(b).ok());
     Ok((out, bundle, missing))
 }
@@ -264,8 +347,8 @@ mod tests {
         let mut item = test_item(1, 0.0, 0.0);
         item.content = Content::Media(m.hash.clone());
         store.put(m, Some(svg.to_vec()));
-        let pick = |i: &Item| Pick { item: Arc::new(i.clone()), seen: i.clone(), media: store.media(i.media().unwrap()), at: 0.0 };
-        let all = |i: &Item| copy(&store, &[pick(i)], vec![], Form::All).unwrap().0;
+        let pick = |i: &Item| Pick { item: Arc::new(i.clone()), seen: i.clone(), media: store.media(i.media().unwrap()), ink: None, at: 0.0 };
+        let all = |i: &Item| copy(&store, &[pick(i)], vec![], vec![], Form::All).unwrap().0;
         let o = all(&item);
         assert_eq!(o.svg.as_deref(), Some(&svg[..]));
         assert!(o.pdf.unwrap().starts_with(b"%PDF"));
@@ -296,9 +379,44 @@ mod tests {
         let mut other = item.clone();
         other.id = 2;
         other.x = item.bounds().width() * 2.0;
-        let both = copy(&store, &[pick(&item), pick(&other)], vec![], Form::Image).unwrap().0.image.unwrap();
+        let both = copy(&store, &[pick(&item), pick(&other)], vec![], vec![], Form::Image).unwrap().0.image.unwrap();
         assert!(both.width > both.height * 2, "{} x {}", both.width, both.height);
         assert_eq!((both.rgba[3], both.rgba[both.width as usize * 2 + 3]), (255, 0), "see-through between them");
+        store.close(false);
+    }
+
+    #[test]
+    fn a_drawing_goes_out_with_the_picture_without_it_or_alone() {
+        let store = Store::create(|| {}).unwrap();
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(40, 20, image::Rgb([0, 0, 200])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let m = media::identify(&png, "sea.png", None).unwrap();
+        let mut item = test_item(1, 0.0, 0.0);
+        (item.w, item.h, item.crop) = (40.0, 20.0, [0.5, 0.0, 1.0, 1.0]);
+        item.content = Content::Media(m.hash.clone());
+        store.put(m, Some(png));
+        let mut line = crate::ink::Stroke::new(false, 6.0, 1.0, 1.0, 1.0, [250, 10, 0]);
+        line.points = vec![[0.0, 10.0, 1.0], [30.0, 10.0, 1.0]];
+        let ink: Strokes = Arc::new(vec![Arc::new(line)]);
+        let pick = Pick { item: Arc::new(item.clone()), seen: item.clone(), media: store.media(item.media().unwrap()), ink: Some(ink.clone()), at: 0.0 };
+        let get = |form| copy(&store, std::slice::from_ref(&pick), vec![], vec![], form).unwrap().0;
+        // in the cropped half, on the line and beside it
+        let at = |i: &OfferImage, x: usize| <[u8; 4]>::try_from(&i.rgba[(10 * i.width as usize + x) * 4..][..4]).unwrap();
+        for (form, on, off) in [(Form::Image, [250, 10, 0, 255], [0, 0, 200, 255]), (Form::Plain, [0, 0, 200, 255], [0, 0, 200, 255]), (Form::Ink, [250, 10, 0, 255], [0, 0, 0, 0])]
+        {
+            let i = get(form).image.unwrap();
+            assert_eq!((i.width, i.height, at(&i, 5), at(&i, 18)), (20, 20, on, off));
+        }
+        let all = get(Form::All);
+        assert_eq!(at(&all.image.unwrap(), 5), [250, 10, 0, 255]);
+        assert!(all.files[0].ends_with("sea drawing.png"), "{:?}", all.files);
+
+        // one on the empty board
+        let own = Item::drawing(2, ink[0].shape().bounds);
+        let pick = Pick { item: Arc::new(own.clone()), seen: own, media: None, ink: Some(ink), at: 0.0 };
+        let o = copy(&store, &[pick], vec![], vec![], Form::All).unwrap().0;
+        let i = o.image.unwrap();
+        assert!(i.width > i.height * 5 && at(&i, i.width as usize / 2)[3] == 255 && o.files.len() == 1);
         store.close(false);
     }
 }

@@ -5,6 +5,7 @@ use crate::board::{Board, Content, Item, Media};
 use crate::camera::View;
 use crate::canvas::{Canvas, Fitted};
 use crate::gpu::{Gpu, Pictures};
+use crate::ink::layers::Layers;
 use crate::player::Players;
 use crate::store::{self, BoardState, Store, StoreEvent};
 use crossbeam_channel::unbounded;
@@ -26,6 +27,7 @@ pub struct Doc {
     pub board: Board,
     pub pictures: Pictures,
     pub players: Players,
+    pub drawings: Layers,
     pub path: Option<PathBuf>,
     /// Folders things came from, for where to save.
     pub folders: Vec<PathBuf>,
@@ -52,10 +54,13 @@ impl Doc {
     pub fn new(gpu: &Arc<Gpu>, ctx: &Context, store: Store, state: BoardState, path: Option<PathBuf>) -> Self {
         let now = Instant::now();
         store.set_home(path.as_deref());
+        let mut board = Board::load(state.items, state.folders);
+        board.load_inks(state.inks);
         Self {
             pictures: Pictures::new(gpu.clone(), &store, ctx),
             players: Players::new(gpu.clone(), &store, ctx),
-            board: Board::load(state.items, state.folders),
+            drawings: Layers::new(gpu.clone(), ctx),
+            board,
             store,
             path,
             folders: vec![],
@@ -82,11 +87,8 @@ impl Doc {
         let c = self.board.trail().iter().rev().fold(view.target(), |c, f| c.through(self.board.lens(*f)));
         // a note nobody has written in yet is not worth keeping
         let blank = |i: &Item| matches!(&i.content, Content::Note(t) if t.trim().is_empty());
-        BoardState {
-            items: self.board.items().iter().filter(|i| !blank(i)).map(|i| (**i).clone()).collect(),
-            folders: self.board.folders().to_vec(),
-            camera: Some([c.zoom, c.centre.x, c.centre.y]),
-        }
+        let items: Vec<Item> = self.board.items().iter().filter(|i| !blank(i)).map(|i| (**i).clone()).collect();
+        BoardState { inks: self.board.inks_of(items.iter()), items, folders: self.board.folders().to_vec(), camera: Some([c.zoom, c.centre.x, c.centre.y]) }
     }
 }
 
@@ -101,6 +103,7 @@ impl App {
         self.shut(old, &old_view);
         self.solo = None;
         self.canvas = Canvas::default();
+        self.pen = Default::default();
         self.inside = Default::default();
         self.imports.clear();
         self.arrived = unbounded();
@@ -113,6 +116,7 @@ impl App {
     /// Nothing half done: the note is written, what is being moved lies where it is, what has arrived is on the board.
     pub fn settle_everything(&mut self) {
         self.finish_note();
+        self.put_pen_away();
         self.settle_gesture(true);
         self.imports.retain(|p| !p.finished.load(std::sync::atomic::Ordering::Acquire));
         while let Ok(i) = self.arrived.1.try_recv() {
@@ -123,8 +127,8 @@ impl App {
     /// Write what is left and let go of a board, without holding up the window.
     fn shut(&mut self, doc: Doc, view: &View) {
         let state = doc.state(view);
-        let Doc { store, board, pictures, players, path, saved, .. } = doc;
-        drop((pictures, players));
+        let Doc { store, board, pictures, players, drawings, path, saved, .. } = doc;
+        drop((pictures, players, drawings));
         let goes_to = path.clone();
         let work = move || {
             let mut keep = false;

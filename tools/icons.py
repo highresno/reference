@@ -49,6 +49,12 @@ ICONS = [
     ("PLUS", "PlusSign"),
     ("WARNING", "Alert02"),
     ("PLACES", "SidebarLeft01"),
+    ("PEN", "PencilEdit02"),
+    ("ERASER", "Eraser"),
+    ("UNDO", "ArrowTurnBackward"),
+    ("REDO", "ArrowTurnForward"),
+    ("FORK", "GitBranch"),
+    ("TRASH", "Delete02"),
 ]
 FIRST = 0xE000
 GRID = 24

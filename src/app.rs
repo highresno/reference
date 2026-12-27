@@ -9,6 +9,7 @@ use crate::export::Form;
 use crate::folderview::Inside;
 use crate::gpu::Gpu;
 use crate::import::{Imported, Progress};
+use crate::ink::pen::{Pen, Tool};
 use crate::keymap::{Action, Keymap};
 use crate::palette::HELD_AT;
 use crate::panel::Panel;
@@ -43,6 +44,8 @@ pub struct Toast {
     pub text: String,
     pub until: f64,
     pub bad: bool,
+    /// With a button to undo it, as long as this is the last thing that was done on the board.
+    pub undo: Option<u64>,
 }
 
 pub struct App {
@@ -51,6 +54,7 @@ pub struct App {
     pub doc: Doc,
     pub view: View,
     pub canvas: Canvas,
+    pub pen: Pen,
     pub inside: Inside,
     pub chrome: Chrome,
     pub panel: Panel,
@@ -120,6 +124,7 @@ impl App {
             gpu,
             view: View::default(),
             canvas: Canvas::default(),
+            pen: Pen::default(),
             inside: Inside::default(),
             chrome: Chrome::default(),
             panel: Panel::default(),
@@ -181,10 +186,18 @@ impl App {
         log::warn!("{text}");
         self.toast(text, true);
     }
+    /// What was just done on the board, with a button to undo it.
+    pub fn say_with_undo(&mut self, text: &str) {
+        self.say(text);
+        let (until, moment) = (self.time() + 8.0, self.doc.board.moment());
+        if let Some(t) = self.toasts.last_mut() {
+            (t.until, t.undo) = (until, Some(moment));
+        }
+    }
     fn toast(&mut self, text: String, bad: bool) {
         let until = self.time() + if bad { 7.0 } else { 1.8 + text.chars().count() as f64 * 0.05 };
         self.toasts.retain(|t| t.text != text);
-        self.toasts.push(Toast { text, until, bad });
+        self.toasts.push(Toast { text, until, bad, undo: None });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -287,7 +300,9 @@ impl App {
     /// The same, on the canvas in a folder: there the path is at the top.
     fn free_in(&self, area: Rect, folder: bool) -> Rect {
         let top = if folder && !self.clean { theme::CONTROL + theme::S1 } else { 0.0 };
-        Rect::from_min_max(area.min + vec2(0.0, top.min(area.height() * 0.2)), egui::pos2(area.max.x - self.panel_takes(area), area.max.y))
+        // the pen's bar lies over the pictures; what is fitted stays above it
+        let low = self.pen.bar.map_or(0.0, |b| area.max.y - b.min.y).min(area.height() * 0.3);
+        Rect::from_min_max(area.min + vec2(0.0, top.min(area.height() * 0.2)), egui::pos2(area.max.x - self.panel_takes(area), area.max.y - low))
     }
     /// `b` as large as it can be in what the media panel leaves free.
     pub fn fit(&self, area: Rect, b: Rect) -> Camera {
@@ -316,6 +331,9 @@ impl App {
         if self.canvas.note.is_some() && a != Save {
             self.finish_note();
         }
+        if self.pen_runs(a) {
+            return;
+        }
         // the same key again puts the dropper away
         if a == PickColors && matches!(self.canvas.gesture, Gesture::Pick(_)) {
             self.settle_gesture(false);
@@ -337,7 +355,8 @@ impl App {
             Import => self.ask_files(),
             Undo => {
                 if !self.doc.board.undo() {
-                    self.say("Nothing to undo");
+                    let drawn = self.undo_hint();
+                    self.say(if drawn { "Nothing to undo on the board. B, then Ctrl+Z, goes back in the drawing." } else { "Nothing to undo" });
                 }
             }
             Redo => {
@@ -348,6 +367,8 @@ impl App {
             Cut => self.copy(Form::All, true),
             Copy => self.copy(Form::All, false),
             CopyImage => self.copy(Form::Image, false),
+            CopyPlain => self.copy(Form::Plain, false),
+            CopyInk => self.copy(Form::Ink, false),
             CopyFile => self.copy(Form::File, false),
             CopyOutlines => self.copy(Form::Outlines, false),
             Paste => self.paste(area),
@@ -452,6 +473,30 @@ impl App {
                 self.doc.board.add(vec![n], vec![]);
                 self.canvas.edit_note(id, String::new());
             }
+            Draw => self.hold(Tool::Pen),
+            Erase => self.hold(Tool::Eraser),
+            HideInk => {
+                let ids: HashSet<ItemId> = self.drawn_selected().into_iter().filter(|i| self.doc.board.get(*i).is_some_and(|i| !i.is_drawing())).collect();
+                if ids.is_empty() {
+                    self.say("Nothing is drawn on it");
+                }
+                let hide = self.doc.board.selected().any(|i| ids.contains(&i.id) && !i.ink_hidden);
+                self.doc.board.edit_items(&ids, |i| i.ink_hidden = hide);
+            }
+            ClearInk => {
+                let ids = self.drawn_selected();
+                if ids.is_empty() {
+                    self.say("Nothing is drawn on it");
+                }
+                for id in ids {
+                    self.clear_drawing(id);
+                }
+            }
+            WipeKeep | WipeAll => match self.doc.board.selected().filter(|i| i.ink != 0).map(|i| i.id).collect::<Vec<_>>()[..] {
+                [one] => self.wipe(one, a == WipeKeep),
+                [] => self.say("Nothing is drawn on it"),
+                _ => self.say("Select one drawing"),
+            },
             PickColors => self.start_dropper(),
             RemoveColor => self.remove_colour(),
             Rename => {
@@ -618,12 +663,17 @@ impl App {
     pub fn link_of(&self, item: &Item) -> Option<String> {
         let link = match &item.content {
             crate::board::Content::Note(t) => t.split_whitespace().find(|w| w.starts_with("http")).map(str::to_string),
-            crate::board::Content::Palette(_) => None,
+            crate::board::Content::Palette(_) | crate::board::Content::Drawing(_) => None,
             crate::board::Content::Media(_) => self.doc.media(item)?.url.clone(),
         };
         link.filter(|l| l.starts_with("https://") || l.starts_with("http://"))
     }
 
+    /// The selected things that something shows on now.
+    pub fn drawn_selected(&self) -> Vec<ItemId> {
+        let board = &self.doc.board;
+        board.selected().filter(|i| board.ink(i).is_some_and(|k| !k.blank())).map(|i| i.id).collect()
+    }
     pub fn shown(&self, id: ItemId) -> bool {
         self.solo.as_ref().is_none_or(|s| s.items.contains(&id) || id >= s.from)
     }
@@ -678,6 +728,7 @@ impl App {
         let focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // as in Create: what follows the pointer is let go when another program takes over
         if self.was_focused && !focused && self.bench.is_none() {
+            self.pen_let_go();
             match &self.canvas.gesture {
                 Gesture::Transform(t) => {
                     let modal = t.modal;
@@ -704,6 +755,7 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        raw.events.extend(self.bench.as_mut().and_then(|b| b.events.pop_front()));
         // the button went up inside another program
         if std::mem::take(&mut self.release_pointer) {
             let pos = ctx.pointer_latest_pos().unwrap_or_default();
@@ -757,6 +809,7 @@ impl eframe::App for App {
         self.watch_out();
         self.watch_solo();
         self.doc.pictures.begin();
+        self.doc.drawings.begin();
         // stays until it is taken away, unlike the icon
         self.ctx.set_cursor_image(None);
         self.canvas_ui(ui, area);

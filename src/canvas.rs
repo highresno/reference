@@ -67,12 +67,27 @@ pub enum Gesture {
         index: usize,
     },
     /// Right button: a click is the menu, a drag moves the window.
-    Right {
-        at: Pos2,
-        screen: Option<[i32; 2]>,
-        window: Option<Pos2>,
-        moved: bool,
-    },
+    Right(WindowDrag),
+}
+
+/// The right button is down. A drag moves the window.
+pub struct WindowDrag {
+    at: Pos2,
+    screen: Option<[i32; 2]>,
+    window: Option<Pos2>,
+    pub moved: bool,
+}
+impl WindowDrag {
+    pub fn follow(&mut self, ctx: &egui::Context, p: Pos2) {
+        self.moved |= (p - self.at).length() > DRAG_START;
+        if self.moved
+            && let (Some(a), Some(b), Some(w)) = (self.screen, platform::pointer(), self.window)
+        {
+            let d = vec2((b[0] - a[0]) as f32, (b[1] - a[1]) as f32) / ctx.pixels_per_point();
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(w + d));
+            ctx.request_repaint();
+        }
+    }
 }
 
 /// What the view keeps showing when the window changes size.
@@ -103,6 +118,8 @@ pub struct Canvas {
     pub note: Option<(ItemId, String, bool)>,
     /// Where the pointer was last seen.
     pointer: Option<Pos2>,
+    /// Where the pen would draw now, and whether Ctrl is held.
+    pub pen_at: Option<(Pos2, bool)>,
     /// The board's edge as drawn, on its way to where it belongs.
     pub edge: Option<Rect>,
     pub drawn: usize,
@@ -121,6 +138,9 @@ impl Canvas {
     }
     pub fn pointer(&self) -> Option<Pos2> {
         self.pointer
+    }
+    pub fn set_pointer(&mut self, p: Pos2) {
+        self.pointer = Some(p);
     }
     pub fn edit_note(&mut self, id: ItemId, text: String) {
         self.note = Some((id, text, true));
@@ -162,9 +182,14 @@ impl App {
         self.take_edge();
         self.keys(area);
         self.wheel(area, over);
-        self.mouse(area, over);
+        if self.pen.up() && matches!(self.canvas.gesture, Gesture::None) {
+            self.pen_mouse(area, r.layer_id);
+        } else {
+            self.canvas.pen_at = None;
+            self.mouse(area, over);
+        }
         self.watch_inside(area);
-        self.watch_colours(area, over);
+        self.watch_colours(area, over && !self.pen.up());
         self.draw(ui, area, over);
         self.note_editor(area);
     }
@@ -192,7 +217,7 @@ impl App {
                 }
                 continue;
             }
-            if self.gesture_key(key, modifiers, area) {
+            if self.pen_key(key, modifiers) || self.gesture_key(key, modifiers, area) {
                 continue;
             }
             if key == Key::Escape {
@@ -288,7 +313,7 @@ impl App {
     // ---------- wheel ----------
 
     fn wheel(&mut self, area: Rect, over: bool) {
-        if !over {
+        if !over || self.pen.busy() {
             return;
         }
         let (events, pointer, time) = self.ctx.input(|i| (i.events.clone(), i.pointer.latest_pos(), i.time));
@@ -331,6 +356,11 @@ impl App {
                 _ => None,
             })
         })
+    }
+
+    pub fn start_window_drag(&self, p: Pos2) -> WindowDrag {
+        let window = self.ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+        WindowDrag { at: p, screen: platform::pointer(), window, moved: false }
     }
 
     fn mouse(&mut self, area: Rect, over: bool) {
@@ -398,7 +428,7 @@ impl App {
             }
             Gesture::Transform(mut t) => {
                 // the pointer left with something in hand
-                if !t.modal && t.kind == Kind::Move && !area.expand(1.0).contains(p) && self.doc.board.selected().any(|i| i.media().is_some()) && cfg!(windows) {
+                if !t.modal && t.kind == Kind::Move && !area.expand(1.0).contains(p) && self.doc.board.selected().any(|i| i.media().is_some() || i.is_drawing()) && cfg!(windows) {
                     let from = t.taken_at();
                     self.canvas.gesture = Gesture::Transform(t);
                     self.settle_gesture(false);
@@ -557,11 +587,9 @@ impl App {
                     self.canvas.gesture = Gesture::Press { at, item, grip, add };
                 }
             }
-            Gesture::Right { at, screen, window, moved } => {
-                let now = platform::pointer();
-                let moved = moved || (p - at).length() > DRAG_START;
+            Gesture::Right(mut d) => {
                 if right_up {
-                    if !moved && over {
+                    if !d.moved && (p - d.at).length() <= DRAG_START && over {
                         if let Some(unit) = self.canvas.hover
                             && !self.is_picked(unit)
                         {
@@ -573,12 +601,8 @@ impl App {
                         self.chrome.open_menu(p);
                     }
                 } else if down {
-                    if moved && let (Some(a), Some(b), Some(w)) = (screen, now, window) {
-                        let d = vec2((b[0] - a[0]) as f32, (b[1] - a[1]) as f32) / self.ctx.pixels_per_point();
-                        self.ctx.send_viewport_cmd(ViewportCommand::OuterPosition(w + d));
-                        self.ctx.request_repaint();
-                    }
-                    self.canvas.gesture = Gesture::Right { at, screen, window, moved };
+                    d.follow(&self.ctx, p);
+                    self.canvas.gesture = Gesture::Right(d);
                 }
             }
             Gesture::None => {
@@ -593,8 +617,7 @@ impl App {
                     return;
                 }
                 if right {
-                    let window = self.ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
-                    self.canvas.gesture = Gesture::Right { at: p, screen: platform::pointer(), window, moved: false };
+                    self.canvas.gesture = Gesture::Right(self.start_window_drag(p));
                     return;
                 }
                 if left && self.canvas.note.is_some() {

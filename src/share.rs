@@ -1,10 +1,11 @@
 //! Between the board and other programs: paste, drop, copy and drag out.
 
 use crate::app::App;
-use crate::board::{Content, FULL_CROP, Folder, FolderId, Item, ItemId, Media, import_scale, layout_rows};
+use crate::board::{Content, FULL_CROP, Folder, FolderId, Item, ItemId, Media, MediaKind, import_scale, layout_rows};
 use crate::doc::Next;
 use crate::export::{self, Form, Pick};
 use crate::import::{self, Imported};
+use crate::ink::{Ink, InkId};
 use crate::platform::{self, DropEvent, Incoming, Offer};
 use crossbeam_channel::{Receiver, bounded};
 use egui::{Pos2, Rect, vec2};
@@ -24,6 +25,8 @@ pub struct Bundle {
     #[serde(default)]
     pub folders: Vec<Folder>,
     pub items: Vec<Item>,
+    #[serde(default)]
+    pub inks: Vec<(InkId, Ink)>,
     pub media: Vec<(Media, PathBuf)>,
 }
 
@@ -99,6 +102,8 @@ impl App {
                 crop: FULL_CROP,
                 group: 0,
                 tie: 0,
+                ink: 0,
+                ink_hidden: false,
             });
         }
         if let Some(text) = found.note {
@@ -115,7 +120,7 @@ impl App {
         }
         let copied = !found.items.is_empty();
         if copied {
-            let came = self.at_place(found.items, found.groups, found.at);
+            let came = self.at_place(found.items, found.groups, found.inks, found.at);
             items.extend(came.0);
             folders = came.1;
         }
@@ -141,7 +146,8 @@ impl App {
     }
 
     /// Copied items as new ones around `at`.
-    fn at_place(&mut self, items: Vec<Item>, folders: Vec<Folder>, at: Pos2) -> (Vec<Item>, Vec<Folder>) {
+    fn at_place(&mut self, mut items: Vec<Item>, folders: Vec<Folder>, inks: Vec<(InkId, Ink)>, at: Pos2) -> (Vec<Item>, Vec<Folder>) {
+        self.doc.board.bring_inks(&mut items, inks);
         let (mut items, mut folders) = self.doc.board.renumber(items, folders, false);
         self.doc.board.land(0, false, Some(at), &mut items, &mut folders);
         (items, folders)
@@ -182,6 +188,8 @@ impl App {
             crop: FULL_CROP,
             group: 0,
             tie: 0,
+            ink: 0,
+            ink_hidden: false,
         }
     }
 
@@ -235,7 +243,8 @@ impl App {
             let media = self.doc.media(i);
             let at = media.as_ref().map_or(0.0, |m| self.doc.players.position(&m.hash));
             // things in a folder are seen in its tile, for one picture of it all
-            Pick { item: i.clone(), seen: self.doc.board.seen(i), media, at }
+            let ink = self.doc.board.ink(i).filter(|k| !i.ink_hidden && !k.blank()).map(|k| k.shown().clone());
+            Pick { item: i.clone(), seen: self.doc.board.seen(i), media, ink, at }
         };
         self.doc.board.selected().map(one).collect()
     }
@@ -248,12 +257,23 @@ impl App {
             [one] => one.item.name.clone(),
             many => format!("{} items", many.len()),
         };
+        // a vector stays a vector and a video a video, so the drawing cannot be part of the file
+        let bare = |p: &Pick| p.ink.is_some() && p.media.as_ref().is_some_and(|m| m.kind != MediaKind::Image);
+        let what = match form {
+            Form::Plain => format!("{what} without the drawing"),
+            Form::Ink => format!("only the drawing on {what}"),
+            Form::All | Form::File if picks.iter().any(bare) => format!("{what}. Other programs get it without the drawing"),
+            Form::All if picks.len() == 1 && picks[0].media.is_some() && picks[0].ink.is_some() => format!("{what} with the drawing"),
+            _ => what,
+        };
         let (send, result) = bounded(1);
         let (store, ctx) = (self.doc.store.clone(), self.ctx.clone());
         let folders = self.doc.board.selected_folders();
+        let inks = self.doc.board.inks_of(picks.iter().map(|p| &*p.item));
         let ids = if cut { picks.iter().map(|p| p.item.id).collect() } else { HashSet::new() };
         std::thread::spawn(move || {
-            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::copy(&store, &picks, folders, form))).unwrap_or_else(|_| Err("it can't be read".into()));
+            let made =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::copy(&store, &picks, folders, inks, form))).unwrap_or_else(|_| Err("it can't be read".into()));
             let _ = send.send(made);
             ctx.request_repaint();
         });
@@ -319,7 +339,7 @@ impl App {
         };
         if bundle.media.iter().all(|(m, _)| self.doc.store.media(&m.hash).is_some()) {
             let into = self.landing(at);
-            let (mut items, mut folders) = self.at_place(bundle.items, bundle.folders, at);
+            let (mut items, mut folders) = self.at_place(bundle.items, bundle.folders, bundle.inks, at);
             self.land(into, &mut items, &mut folders);
             self.doc.board.add(items, folders);
             self.seen_from_here();

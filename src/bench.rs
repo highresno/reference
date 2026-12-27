@@ -5,7 +5,7 @@ use crate::board::MediaKind;
 use crate::camera::View;
 use crate::keymap::Action;
 use crate::platform::{self, Incoming};
-use egui::{Rect, ViewportCommand};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportCommand};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,13 +25,31 @@ pub struct Bench {
     pictures: Arc<AtomicUsize>,
     asked: usize,
     failed: bool,
+    /// What a hand would do, one frame each.
+    pub events: std::collections::VecDeque<Event>,
+    /// Steps in each drawing before the board was saved.
+    steps: Vec<usize>,
 }
 
 impl Bench {
     pub fn new(out: PathBuf) -> Self {
         let now = Instant::now();
         let _ = std::fs::create_dir_all(&out);
-        Self { out, step: 0, visits: 0, since: now, started: now, gaps: vec![], last: now, report: vec![], pictures: Arc::default(), asked: 0, failed: false }
+        Self {
+            out,
+            step: 0,
+            visits: 0,
+            since: now,
+            started: now,
+            gaps: vec![],
+            last: now,
+            report: vec![],
+            pictures: Arc::default(),
+            asked: 0,
+            failed: false,
+            events: Default::default(),
+            steps: vec![],
+        }
     }
     fn next(&mut self) {
         self.step += 1;
@@ -54,6 +72,21 @@ impl Bench {
             let _ = image::save_buffer(&to, i.as_raw(), i.resolution()[0] as u32, i.resolution()[1] as u32, image::ExtendedColorType::Rgba8);
             done.fetch_add(1, Ordering::Relaxed);
         })));
+    }
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        for pressed in [true, false] {
+            self.events.push_back(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+        }
+    }
+    fn drag(&mut self, mut way: impl Iterator<Item = Pos2>, button: PointerButton, modifiers: Modifiers) {
+        let Some(mut pos) = way.next() else { return };
+        self.events.push_back(Event::PointerMoved(pos));
+        self.events.push_back(Event::PointerButton { pos, button, pressed: true, modifiers });
+        for p in way {
+            pos = p;
+            self.events.push_back(Event::PointerMoved(pos));
+        }
+        self.events.push_back(Event::PointerButton { pos, button, pressed: false, modifiers });
     }
     fn gaps(&mut self) -> String {
         self.gaps.sort_by(f32::total_cmp);
@@ -191,7 +224,60 @@ impl App {
                 b.expect(one.is_some_and(|f| self.doc.board.members(f).len() == 3), "three items in a folder");
                 b.next();
             }
-            7 => {
+            // drawing, with the events a hand would make
+            7 if !self.view.moving() && t > 0.3 => {
+                self.run(Action::FrameAll, area);
+                let board = &self.doc.board;
+                let one = board
+                    .items_here()
+                    .filter(|i| self.doc.media(i).is_some_and(|m| m.kind == MediaKind::Image))
+                    .max_by(|a, b| a.half().length().total_cmp(&b.half().length()))
+                    .map(|i| i.id);
+                self.doc.board.selection = one.into_iter().collect();
+                self.run(Action::Focus, area);
+                b.expect(one.is_some(), "there is a picture to draw on");
+                b.next();
+            }
+            8 if !self.view.moving() && t > 0.3 => {
+                let r = self.doc.board.selection_bounds().map_or(area, |r| self.view.rect_to_screen(area, r)).intersect(area);
+                let at = |x: f32, y: f32| r.min + r.size() * egui::vec2(x, y);
+                b.key(Key::B, Modifiers::NONE);
+                b.drag((0..=40).map(|n| at(0.2 + 0.015 * n as f32, 0.4 + 0.15 * (n as f32 / 6.0).sin())), PointerButton::Primary, Modifiers::NONE);
+                b.drag([at(0.8, 0.7)].into_iter(), PointerButton::Primary, Modifiers::SHIFT);
+                b.drag((0..=10).map(|n| at(0.3, 0.6) + egui::vec2(n as f32 * 3.0, 0.0)), PointerButton::Secondary, Modifiers::ALT);
+                b.drag((0..=10).map(|n| at(0.3 + 0.03 * n as f32, 0.6)), PointerButton::Primary, Modifiers::NONE);
+                b.key(Key::E, Modifiers::NONE);
+                b.drag((0..=10).map(|n| at(0.5, 0.3 + 0.04 * n as f32)), PointerButton::Primary, Modifiers::NONE);
+                b.key(Key::B, Modifiers::NONE);
+                b.key(Key::Z, Modifiers::CTRL);
+                b.next();
+            }
+            9 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
+                let ink = self.pen.act.and_then(|a| self.doc.board.ink_of(a));
+                let (steps, shown) = ink.map_or((0, 0), |k| (k.line().len(), k.shown().len()));
+                b.expect((steps, shown) == (4, 3), &format!("three lines and the eraser, which is undone: {steps} steps, {shown} shown"));
+                b.expect(self.prefs.pen.pen.size == 36.0, &format!("Alt and the right button make the pen larger: {}", self.prefs.pen.pen.size));
+                b.expect(self.pen.panel.is_none(), "and that is no right click");
+                self.prefs.pen.pen.size = 6.0;
+                b.picture(&self.ctx, "9-draw");
+                let r = self.doc.board.selection_bounds().map_or(area, |r| self.view.rect_to_screen(area, r)).intersect(area);
+                b.drag((0..=30).map(|n| r.center() + egui::Vec2::angled(n as f32 / 5.0) * (20.0 + 2.0 * n as f32)), PointerButton::Primary, Modifiers::CTRL);
+                b.drag([r.center()].into_iter(), PointerButton::Secondary, Modifiers::NONE);
+                // until the settings are there to see
+                b.events.extend(std::iter::repeat_n(Event::PointerMoved(r.center()), 20));
+                b.next();
+            }
+            10 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
+                b.expect(self.doc.board.selected().next().is_some_and(|i| i.is_drawing()), "Ctrl draws on the board, also over a picture");
+                b.expect(self.pen.panel.is_some(), "a right click opens the settings");
+                b.picture(&self.ctx, "10-pen");
+                b.key(Key::Escape, Modifiers::NONE);
+                b.key(Key::Escape, Modifiers::NONE);
+                b.steps = self.drawn_steps();
+                b.next();
+            }
+            11 if b.events.is_empty() && t > 0.5 => {
+                b.expect(!self.pen.up() && self.doc.board.selection.len() == 1, "Esc puts the pen away, and what was drawn is selected");
                 self.prefs.panel = true;
                 let dir = b.out.join("Project");
                 let project = if cfg!(windows) { PathBuf::from(r"C:\Work\Nike") } else { PathBuf::from("/work/Nike") };
@@ -202,14 +288,14 @@ impl App {
                 self.save_to(path);
                 b.next();
             }
-            8 if !self.doc.unsaved() => {
+            12 if !self.doc.unsaved() => {
                 let path = b.out.join("Project").join("Board.refboard");
                 let size = std::fs::metadata(&path).map_or(0, |m| m.len());
                 b.expect(size > 0, &format!("saved {} MB in {:.2} s", size >> 20, t));
                 b.picture(&self.ctx, "3-panel");
                 b.next();
             }
-            9 if t > 0.3 => {
+            13 if t > 0.3 => {
                 let n = self.doc.board.items().len();
                 b.say(format!("reopening {n} items"));
                 b.asked = b.asked * 1000 + n; // carried to the next step
@@ -217,44 +303,45 @@ impl App {
                 self.open(&b.out.join("Project").join("Board.refboard"));
                 b.next();
             }
-            10 if idle && t > 0.05 => {
+            14 if idle && t > 0.05 => {
                 let n = b.asked % 1000;
                 b.asked /= 1000;
                 b.expect(self.doc.board.items().len() == n, "the saved board opens with everything on it");
                 b.expect(self.doc.board.folders().len() == 1, "and with its folder");
                 b.expect(self.palettes() == [PALETTE], "and with its palette");
+                b.expect(self.drawn_steps() == b.steps && b.steps.iter().sum::<usize>() == 5, &format!("and with every step of its drawings: {:?}", self.drawn_steps()));
                 b.say(format!("opened and drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
                 self.run(Action::Theme, area);
                 self.chrome.open_menu(area.center());
                 b.next();
             }
-            11 if t > 0.3 => {
+            15 if t > 0.3 => {
                 b.picture(&self.ctx, "4-light");
                 b.next();
             }
-            12 if t > 0.3 => {
+            16 if t > 0.3 => {
                 self.run(Action::Theme, area);
                 self.chrome.ask_search();
                 b.next();
             }
-            13 if t > 0.3 => {
+            17 if t > 0.3 => {
                 b.picture(&self.ctx, "5-search");
                 b.next();
             }
-            14 => {
+            18 => {
                 self.chrome.close();
                 self.ask_save();
                 b.next();
             }
             // the file window: saving where this board lies, then adding from where its pictures came from
-            15 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+            19 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
                 let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
                 b.say(format!("saving in {about}"));
                 b.expect(about.contains("Project with ") && about.contains("name \"Board\""), "the board is suggested where it lies");
                 b.picture(&self.ctx, "7-save");
                 b.next();
             }
-            16 if t > 0.3 => {
+            20 if t > 0.3 => {
                 self.chrome.files.close();
                 let from = self.doc.store.all_media().iter().find_map(|m| m.source.clone()).map(PathBuf::from);
                 if let Some(d) = from.as_ref().and_then(|p| p.parent()) {
@@ -264,13 +351,13 @@ impl App {
                 self.ask_files();
                 b.next();
             }
-            17 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+            21 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
                 let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
                 b.expect(!about.contains("with 0 entries"), &format!("adding from {about}"));
                 b.picture(&self.ctx, "8-add");
                 b.next();
             }
-            18 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
+            22 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
                 b.say(if b.failed { "RESULT failed".into() } else { "RESULT ok".into() });
                 let code = i32::from(b.failed);
                 self.on_exit_now();
@@ -284,6 +371,9 @@ impl App {
     fn palettes(&self) -> Vec<&[crate::palette::Rgb]> {
         self.doc.board.items().iter().filter_map(|i| i.colours()).collect()
     }
+    fn drawn_steps(&self) -> Vec<usize> {
+        self.doc.board.items().iter().filter_map(|i| Some(self.doc.board.ink(i)?.line().len())).collect()
+    }
     fn on_exit_now(&mut self) {
         eframe::App::on_exit(self);
     }
@@ -295,8 +385,8 @@ impl App {
             else {
                 continue;
             };
-            let pick = crate::export::Pick { media: self.doc.media(&item), seen: (*item).clone(), item, at: 0.0 };
-            let offer = crate::export::copy(&self.doc.store, &[pick], vec![], crate::export::Form::All).map(|c| c.0);
+            let pick = crate::export::Pick { media: self.doc.media(&item), seen: (*item).clone(), item, ink: None, at: 0.0 };
+            let offer = crate::export::copy(&self.doc.store, &[pick], vec![], vec![], crate::export::Form::All).map(|c| c.0);
             let written = offer.and_then(|o| platform::clipboard_write(&o).map(|()| o));
             let Ok(o) = written else {
                 b.expect(false, &format!("{kind:?} on the clipboard: {:?}", written.err()));

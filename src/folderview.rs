@@ -142,7 +142,9 @@ impl App {
                     self.draw_media(painter, f.area, item, &m, f.k, f.middle, f.t);
                 }
             }
+            Content::Drawing(_) => {}
         }
+        self.draw_ink(painter, f, item);
     }
 
     pub fn draw_tile(&mut self, painter: &Painter, f: Frame<'_>, id: FolderId, lens: Lens) {
@@ -216,7 +218,12 @@ impl App {
     pub fn under_point(&self, world: Pos2) -> Option<Unit> {
         let board = &self.doc.board;
         board.on(board.at()).iter().rev().copied().find(|u| {
-            self.unit_shown(*u) && if let Unit::Item(i) = u { board.get(*i).is_some_and(|i| i.contains(world)) } else { board.place_of(*u).is_some_and(|r| r.contains(world)) }
+            self.unit_shown(*u)
+                && if let Unit::Item(i) = u {
+                    board.get(*i).is_some_and(|i| if i.is_drawing() { self.touches_drawing(i, world) } else { i.contains(world) })
+                } else {
+                    board.place_of(*u).is_some_and(|r| r.contains(world))
+                }
         })
     }
     /// In solo only some things are.

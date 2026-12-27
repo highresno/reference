@@ -2,9 +2,10 @@
 //! the next click. Colours are read from the originals, never from what is on screen.
 
 use crate::app::App;
-use crate::board::{Content, FULL_CROP, Item, ItemId, Media, MediaKind, Unit, rotate};
+use crate::board::{Content, FULL_CROP, Item, ItemId, Media, MediaKind, Place, Unit, rotate};
 use crate::canvas::{DRAG_START, Gesture};
 use crate::export;
+use crate::ink::raster;
 use crate::palette::{CELL, HELD_AT, Rgb, along, colour32, hex};
 use crate::platform;
 use crate::store::Store;
@@ -142,6 +143,15 @@ impl Dropper {
             *s = self.reader.look(s);
         }
     }
+    /// What the loupe is over. None = the picture is still being read.
+    pub fn found(&mut self) -> Option<Option<Rgb>> {
+        self.read();
+        match self.reader.look(&self.over) {
+            Spot::Colour(c) => Some(Some(c)),
+            Spot::Nothing => Some(None),
+            Spot::In(..) => None,
+        }
+    }
     fn colours(&self) -> Vec<Rgb> {
         let known: Vec<Rgb> = self.spots.iter().filter_map(|s| if let Spot::Colour(c) = s { Some(*c) } else { None }).collect();
         if self.swiping { along(&known) } else { known }
@@ -183,7 +193,10 @@ impl App {
             self.say("Add a picture to pick colors from");
             return;
         }
-        self.canvas.gesture = Gesture::Pick(Box::new(Dropper {
+        self.canvas.gesture = Gesture::Pick(self.new_dropper());
+    }
+    pub fn new_dropper(&self) -> Box<Dropper> {
+        Box::new(Dropper {
             reader: Reader::new(&self.doc.store, &self.ctx),
             down: None,
             swiping: false,
@@ -195,12 +208,23 @@ impl App {
             over: Spot::Nothing,
             glass: None,
             paused: vec![],
-        }));
+        })
     }
     pub fn end_dropper(&mut self, d: &Dropper) {
         for hash in &d.paused {
             self.doc.players.set_playing(hash, true);
         }
+    }
+
+    /// The pen's loupe. It always finds something: where nothing lies, the colour of the board.
+    pub fn loupe_over(&mut self, area: Rect, d: &mut Dropper, p: Pos2) {
+        d.read();
+        d.over = self.spot(area, d, p);
+        if d.reader.look(&d.over) == Spot::Nothing {
+            let c = self.tokens().board;
+            d.over = Spot::Colour([c.r(), c.g(), c.b()]);
+        }
+        d.grind(&self.ctx);
     }
 
     fn spot(&mut self, area: Rect, d: &mut Dropper, p: Pos2) -> Spot {
@@ -209,6 +233,12 @@ impl App {
         let Some(item) = self.doc.board.get(id) else { return Spot::Nothing };
         if let Some(colours) = item.colours() {
             return item.colour_at(world).map_or(Spot::Nothing, |n| Spot::Colour(colours[n]));
+        }
+        // what is drawn lies over the picture
+        if let Some(k) = self.doc.board.ink(item).filter(|_| !item.ink_hidden)
+            && let Some(c) = raster::colour_at(k.shown(), Place::of(item).to_own(world))
+        {
+            return Spot::Colour(c);
         }
         let (u, v) = in_picture(item, world);
         let Some(m) = self.doc.media(item).filter(|m| m.kind != MediaKind::File) else { return Spot::Nothing };
@@ -290,8 +320,23 @@ impl App {
     /// As easy to press as any other, however far out the view is.
     fn new_palette(&self, id: ItemId, colours: Vec<Rgb>, on_card: Pos2, at: Pos2) -> Item {
         let k = 1.0 / self.view.now.zoom.max(1e-4);
-        let mut item =
-            Item { id, content: Content::Palette(vec![]), name: "Palette".into(), x: 0.0, y: 0.0, w: 1.0, h: 1.0, sx: k, sy: k, rot: 0.0, crop: FULL_CROP, group: 0, tie: 0 };
+        let mut item = Item {
+            id,
+            content: Content::Palette(vec![]),
+            name: "Palette".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+            sx: k,
+            sy: k,
+            rot: 0.0,
+            crop: FULL_CROP,
+            group: 0,
+            tie: 0,
+            ink: 0,
+            ink_hidden: false,
+        };
         item.set_colours(colours);
         item.hold_at(on_card, at);
         item
@@ -418,29 +463,7 @@ impl App {
         }
         let glass = !d.swiping && area.contains(p) && d.over != Spot::Nothing;
         if glass {
-            let colour = d.reader.look(&d.over);
-            let ring = if let Spot::Colour(c) = colour { colour32(c) } else { t.raised };
-            painter.circle_filled(p, LOUPE + 6.0, Color32::from_black_alpha(150));
-            painter.circle_filled(p, LOUPE + 5.0, Color32::from_white_alpha(200));
-            painter.circle_filled(p, LOUPE + 4.0, ring);
-            painter.circle_filled(p, LOUPE, t.bg);
-            let ready = !matches!(d.over, Spot::In(..)) || colour != d.over;
-            if let Some(g) = d.glass.as_ref().filter(|_| ready) {
-                painter.add(Shape::mesh(disc(g.id(), p, LOUPE)));
-                let cell = LOUPE * 2.0 / ACROSS as f32;
-                let r = Rect::from_center_size(p, Vec2::splat(cell));
-                painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
-                painter.rect_stroke(r.expand(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
-            }
-            if let Spot::Colour(c) = colour {
-                let text = painter.layout_no_wrap(hex(c), theme::code(theme::TEXT_SM), t.text);
-                let mut r = Rect::from_center_size(p + vec2(0.0, LOUPE + 22.0), text.size() + vec2(14.0, 8.0));
-                if r.max.y > area.max.y {
-                    r = r.translate(vec2(0.0, -2.0 * (LOUPE + 22.0)));
-                }
-                painter.rect(r, theme::RADIUS, t.menu, Stroke::new(1.0, t.border), StrokeKind::Inside);
-                painter.galley(r.center() - text.size() / 2.0, text, t.text);
-            }
+            self.draw_loupe(painter, area, d, p, t);
         }
         if !d.preview.is_empty() {
             let cell = vec2(34.0, 40.0);
@@ -454,6 +477,32 @@ impl App {
             for (n, c) in d.preview.iter().enumerate() {
                 painter.rect_filled(Rect::from_min_size(r.min + vec2(cell.x * n as f32, 0.0), cell), 0.0, colour32(*c));
             }
+        }
+    }
+
+    pub fn draw_loupe(&self, painter: &egui::Painter, area: Rect, d: &Dropper, p: Pos2, t: &Tokens) {
+        let colour = d.reader.look(&d.over);
+        let ring = if let Spot::Colour(c) = colour { colour32(c) } else { t.raised };
+        painter.circle_filled(p, LOUPE + 6.0, Color32::from_black_alpha(150));
+        painter.circle_filled(p, LOUPE + 5.0, Color32::from_white_alpha(200));
+        painter.circle_filled(p, LOUPE + 4.0, ring);
+        painter.circle_filled(p, LOUPE, t.bg);
+        let ready = !matches!(d.over, Spot::In(..)) || colour != d.over;
+        if let Some(g) = d.glass.as_ref().filter(|_| ready) {
+            painter.add(Shape::mesh(disc(g.id(), p, LOUPE)));
+            let cell = LOUPE * 2.0 / ACROSS as f32;
+            let r = Rect::from_center_size(p, Vec2::splat(cell));
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
+            painter.rect_stroke(r.expand(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+        }
+        if let Spot::Colour(c) = colour {
+            let text = painter.layout_no_wrap(hex(c), theme::code(theme::TEXT_SM), t.text);
+            let mut r = Rect::from_center_size(p + vec2(0.0, LOUPE + 22.0), text.size() + vec2(14.0, 8.0));
+            if r.max.y > area.max.y {
+                r = r.translate(vec2(0.0, -2.0 * (LOUPE + 22.0)));
+            }
+            painter.rect(r, theme::RADIUS, t.menu, Stroke::new(1.0, t.border), StrokeKind::Inside);
+            painter.galley(r.center() - text.size() / 2.0, text, t.text);
         }
     }
 

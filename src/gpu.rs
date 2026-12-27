@@ -46,8 +46,11 @@ impl Gpu {
         })
     }
     pub fn write(&self, texture: &wgpu::Texture, level: u32, w: u32, h: u32, rgba: &[u8]) {
+        self.write_part(texture, level, [0, 0], [w, h], rgba);
+    }
+    pub fn write_part(&self, texture: &wgpu::Texture, level: u32, [x, y]: [u32; 2], [w, h]: [u32; 2], rgba: &[u8]) {
         self.state.queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture, mip_level: level, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
             rgba,
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },

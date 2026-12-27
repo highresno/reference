@@ -139,6 +139,12 @@ pub mod icon {
     pub const PLUS: char = '\u{e01a}';
     pub const WARNING: char = '\u{e01b}';
     pub const PLACES: char = '\u{e01c}';
+    pub const PEN: char = '\u{e01d}';
+    pub const ERASER: char = '\u{e01e}';
+    pub const UNDO: char = '\u{e01f}';
+    pub const REDO: char = '\u{e020}';
+    pub const FORK: char = '\u{e021}';
+    pub const TRASH: char = '\u{e022}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {

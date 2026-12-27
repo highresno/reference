@@ -676,6 +676,7 @@ impl Board {
         for i in &mut items {
             i.id = self.new_id();
         }
+        self.copy_inks(&mut items);
         (items, folders)
     }
     /// The folders that are selected, for a copy.
@@ -731,6 +732,8 @@ fn stand_in(f: &Folder) -> Item {
         crop: super::FULL_CROP,
         group: f.parent,
         tie: f.tie,
+        ink: 0,
+        ink_hidden: false,
     }
 }
 fn put(items: &mut [Arc<Item>], folders: &mut [Folder], new: &HashMap<u64, Item>) {

@@ -2,7 +2,7 @@
 //! It keeps out of the way: the bar is only there while the pointer is at the top of the window.
 
 use crate::app::App;
-use crate::board::{ItemId, Unit};
+use crate::board::{Content, ItemId, Unit};
 use crate::doc::Next;
 use crate::files::Files;
 use crate::keymap::{Action, COMMANDS, Chord, Keymap, command};
@@ -38,6 +38,10 @@ pub mod label {
     pub const PREPARING: &str = "Getting the files ready";
     pub const NEVER_SAVED: &str = "Not saved yet";
     pub const RESET_KEYS: &str = "Reset all";
+    pub const UNDO: &str = "Undo";
+    pub const DRAW_ON: &str = "Draw on it";
+    pub const HIDE_DRAWING: &str = "Hide drawing";
+    pub const SHOW_DRAWING: &str = "Show drawing";
 }
 
 enum Popup {
@@ -235,6 +239,7 @@ impl App {
             self.fade(&self.ctx.layer_painter(layer), area, self.fades().board);
         }
         self.path_ui(area, t);
+        self.pen_ui(area, t);
         self.popups(area, t);
         self.files_ui(area, t);
         self.toasts_ui(area, t);
@@ -580,14 +585,15 @@ impl App {
     fn menu(&self, ui: &mut Ui, t: &Tokens, more: &mut bool) -> Option<Action> {
         use Action::*;
         let board: &[&[Action]] = &[
-            &[Paste, Import, Note, PickColors],
+            &[Paste, Import, Draw, Note, PickColors],
             &[FrameAll, Arrange, SelectAll, SelectVectors],
             &[Panel, OnTop, Opacity, CleanView, ClickThrough, Theme],
             &[New, Open, Save, SaveAs],
             &[Search, Keys, Updates],
         ];
         let item: &[&[Action]] = &[
-            &[Copy, CopyImage, CopyFile, CopyOutlines],
+            &[Draw, HideInk, ClearInk, WipeKeep, WipeAll],
+            &[Copy, CopyImage, CopyPlain, CopyInk, CopyFile, CopyOutlines],
             &[Focus, Solo, Crop],
             &[Group, Fold, MoveOut, Ungroup, Arrange],
             &[Rename, Reveal, Relink, OpenLink],
@@ -609,6 +615,7 @@ impl App {
         } else {
             item
         };
+        let inked = self.drawn_selected();
         // what can't matter here is left out
         let fits = |a: &Action| match a {
             Ungroup => self.doc.board.grouped() || self.doc.board.selected_units().iter().any(|u| matches!(u, Unit::Folder(_))),
@@ -621,10 +628,17 @@ impl App {
             ResetCrop => selected.iter().any(|i| i.cropped()),
             ResetRotation => selected.iter().any(|i| i.rot != 0.0),
             OpenLink => selected.iter().any(|i| self.link_of(i).is_some()),
-            Crop | CopyImage | CopyFile | Reveal => selected.iter().any(|i| i.media().is_some()),
+            CopyImage | CopyFile => selected.iter().any(|i| i.media().is_some() || i.is_drawing()),
+            Crop | Reveal => selected.iter().any(|i| i.media().is_some()),
             Updates => self.updates.is_some(),
             RemoveColor => self.canvas.menu_colour.is_some(),
             PickColors => !self.doc.board.items().is_empty(),
+            Draw => selected.is_empty() || selected.len() == 1 && (selected[0].media().is_some() || selected[0].is_drawing()),
+            HideInk | CopyPlain | CopyInk => selected.iter().any(|i| i.media().is_some() && inked.contains(&i.id)),
+            ClearInk => !inked.is_empty(),
+            WipeKeep => selected.len() == 1 && self.wipes(selected[0].id).0,
+            // a drawing on the board without its lines is nothing: that is Delete
+            WipeAll => selected.len() == 1 && !selected[0].is_drawing() && self.wipes(selected[0].id).1,
             _ => true,
         };
         let parts: Vec<Vec<Action>> = parts.iter().map(|p| p.iter().copied().filter(|a| fits(a)).collect::<Vec<_>>()).filter(|p| !p.is_empty()).collect();
@@ -640,6 +654,9 @@ impl App {
                 let name = match a {
                     Theme if t.dark => label::LIGHT_MODE,
                     Theme => label::DARK_MODE,
+                    Draw if !selected.is_empty() => label::DRAW_ON,
+                    HideInk if selected.iter().any(|i| inked.contains(&i.id) && !i.ink_hidden) => label::HIDE_DRAWING,
+                    HideInk => label::SHOW_DRAWING,
                     a => command(*a).name,
                 };
                 let news = self.updates.as_ref().filter(|_| *a == Updates).and_then(|u| u.status());
@@ -662,7 +679,14 @@ impl App {
         }
         if !text.trim().is_empty() {
             for i in self.doc.board.items().iter().rev() {
-                let ext = self.doc.media(i).map(|m| m.ext.clone()).unwrap_or_else(|| if i.colours().is_some() { "palette" } else { "note" }.into());
+                let ext = self.doc.media(i).map(|m| m.ext.clone()).unwrap_or_else(|| {
+                    match &i.content {
+                        Content::Palette(_) => "palette",
+                        Content::Drawing(_) => "drawing",
+                        _ => "note",
+                    }
+                    .into()
+                });
                 if matches(&format!("{} {ext}", i.name), text) {
                     out.push(Hit { what: Found::Item(i.id), name: i.name.clone(), detail: ext, enabled: true, score: 2 });
                 }
@@ -775,27 +799,36 @@ impl App {
 
     fn toasts_ui(&mut self, area: Rect, t: &'static Tokens) {
         let now = self.time();
-        self.toasts.retain(|x| x.until > now);
+        let moment = self.doc.board.moment();
+        self.toasts.retain(|x| x.until > now && x.undo.is_none_or(|m| m == moment));
         let p = self.ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::unique("toasts")));
-        let mut y = area.max.y - S4;
-        let mut lines: Vec<(String, bool)> = self.toasts.iter().map(|x| (x.text.clone(), x.bad)).collect();
+        let mut y = self.pen.bar.map_or(area.max.y - S4, |b| b.min.y - S2);
+        let mut lines: Vec<(String, bool, bool)> = self.toasts.iter().map(|x| (x.text.clone(), x.bad, x.undo.is_some())).collect();
+        let mut undo = None;
         if self.copying.is_some() {
-            lines.push((label::COPYING.into(), false));
+            lines.push((label::COPYING.into(), false, false));
         }
         if self.outgoing.is_some() {
-            lines.push((label::PREPARING.into(), false));
+            lines.push((label::PREPARING.into(), false, false));
         }
         for i in &self.imports {
             let (done, total) = (i.done.load(Ordering::Relaxed), i.total.load(Ordering::Relaxed));
-            lines.push((if total > 1 { format!("Adding {done} of {total}") } else { "Adding".into() }, false));
+            lines.push((if total > 1 { format!("Adding {done} of {total}") } else { "Adding".into() }, false, false));
         }
-        for (text, bad) in lines.iter().rev() {
+        for (text, bad, button) in lines.iter().rev() {
             let g = p.layout(text.clone(), theme::sans(theme::TEXT_MD), t.text, (area.width() - 64.0).clamp(80.0, 460.0));
-            let size = g.size() + vec2(2.0 * S3, 2.0 * S2);
+            let beside = if *button { 56.0 } else { 0.0 };
+            let size = g.size() + vec2(2.0 * S3 + beside, 2.0 * S2);
             let r = Rect::from_min_size(pos2(area.center().x - size.x / 2.0, y - size.y), size);
             p.rect(r, theme::RADIUS_POPOVER, t.menu, Stroke::new(1.0, if *bad { t.danger } else { t.border }), StrokeKind::Inside);
             p.galley(r.min + vec2(S3, S2), g, t.text);
+            if *button {
+                undo = Some((text.clone(), Rect::from_min_max(pos2(r.max.x - beside - S1, r.min.y + 3.0), r.max - vec2(S1, 3.0))));
+            }
             y = r.min.y - S1;
+        }
+        if let Some((text, place)) = undo {
+            self.undo_button(&p, &text, place, t);
         }
         if let Some(next) = self.toasts.iter().map(|x| x.until - now).min_by(f64::total_cmp) {
             self.ctx.request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.01)));
@@ -848,6 +881,12 @@ const MOUSE: &[(&str, &str)] = &[
     ("Rotate, with Ctrl in steps", "Drag outside a corner"),
     ("Copy a color of a palette", "Click it"),
     ("Pick several colors", "Swipe, or Shift + click"),
+    ("Draw a straight line, on from the last", "Shift + click or drag"),
+    ("Draw on the board, not the picture", "Ctrl + drag"),
+    ("Pick the pen's color", "Alt + click"),
+    ("Size of the pen", "Alt + right drag"),
+    ("Hardness of the pen", "Ctrl + right drag"),
+    ("Color and pen settings", "Right-click with the pen"),
     ("Move the window", "Right drag"),
     ("Into another program", "Drag out of the window"),
 ];

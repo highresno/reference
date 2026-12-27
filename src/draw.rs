@@ -48,7 +48,12 @@ impl App {
             let dim = self.dim(u);
             self.draw_unit(&faded(&painter, dim), f, u, Lens::SAME);
         }
-        self.draw_overlay(&painter, area, over, cropping, t);
+        self.draw_new_line(&painter, f);
+        if self.pen.up() {
+            self.draw_pen(&painter, area, t);
+        } else {
+            self.draw_overlay(&painter, area, over, cropping, t);
+        }
         self.draw_edge(&painter, area, t);
         self.draw_dropper(&painter, area, t);
     }

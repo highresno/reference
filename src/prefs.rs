@@ -1,6 +1,7 @@
 //! What the app remembers between runs, apart from the boards.
 
 use crate::explorer::Settings as Explorer;
+use crate::ink::pen::Settings as Pen;
 use crate::keymap::Overrides;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ pub struct Values {
     /// Its width when it is open.
     pub panel_width: f32,
     pub explorer: Explorer,
+    pub pen: Pen,
 }
 impl Default for Values {
     fn default() -> Self {
@@ -37,6 +39,7 @@ impl Default for Values {
             panel: false,
             panel_width: crate::theme::PANEL,
             explorer: Explorer::default(),
+            pen: Pen::default(),
         }
     }
 }
@@ -133,6 +136,7 @@ fn merge(now: &Values, known: &Values, disk: Values) -> Values {
             tile: pick(&now.explorer.tile, &known.explorer.tile, disk.explorer.tile),
             views: pick(&now.explorer.views, &known.explorer.views, disk.explorer.views),
         },
+        pen: pick(&now.pen, &known.pen, disk.pen),
     }
 }
 

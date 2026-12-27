@@ -18,6 +18,7 @@ mod folderview;
 mod gpu;
 mod handles;
 mod import;
+mod ink;
 mod keymap;
 mod media;
 mod notes;

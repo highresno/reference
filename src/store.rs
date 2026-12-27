@@ -5,6 +5,7 @@
 //! Everything that writes runs on one thread, so a save never holds up the canvas.
 
 use crate::board::{Folder, Item, Media};
+use crate::ink::{Ink, InkId};
 use crate::paths;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -34,6 +35,8 @@ pub struct BoardState {
     pub folders: Vec<Folder>,
     #[serde(default)]
     pub camera: Option<[f32; 3]>,
+    #[serde(default)]
+    pub inks: Vec<(InkId, Ink)>,
 }
 
 pub enum StoreEvent {
@@ -705,7 +708,7 @@ mod tests {
         let mut item = item;
         item.group = 9;
         let folder = Folder { id: 9, name: "Logos".into(), w: 250.0, h: 220.0, ..Default::default() };
-        let state = BoardState { items: vec![item], folders: vec![folder], camera: None };
+        let state = BoardState { items: vec![item], folders: vec![folder], camera: None, inks: vec![] };
         store.save(file.clone(), &state, 1);
         assert_eq!(wait(&store).unwrap(), file);
 

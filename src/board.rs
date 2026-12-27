@@ -1,8 +1,9 @@
 //! The board: what lies where. No drawing, no files, no window.
 
+use crate::ink::{Ink, InkId};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Imported media get this height on the board, so a 24 px icon and a 6000 px photo arrive equally readable.
@@ -12,9 +13,11 @@ pub const IMPORT_MAX_WIDTH: f32 = 1024.0;
 pub const GAP: f32 = 16.0;
 const HISTORY_LIMIT: usize = 300;
 
+mod drawn;
 mod folders;
 mod pack;
 mod ties;
+pub use drawn::Place;
 pub use folders::{BORDER, Fan, Folder, FolderId, Folders, Lens, Unit};
 
 pub type ItemId = u64;
@@ -65,6 +68,8 @@ pub enum Content {
     Note(String),
     /// Colours picked from the pictures.
     Palette(Vec<[u8; 3]>),
+    /// Lines on the empty board. Where its top left corner is in the units they are drawn in.
+    Drawing([f32; 2]),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,6 +95,11 @@ pub struct Item {
     /// The group it is in, 0 = none.
     #[serde(default)]
     pub tie: ties::Tie,
+    /// What is drawn on it, 0 = nothing.
+    #[serde(default)]
+    pub ink: InkId,
+    #[serde(default)]
+    pub ink_hidden: bool,
 }
 
 pub const FULL_CROP: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
@@ -122,7 +132,7 @@ impl Item {
     pub fn media(&self) -> Option<&str> {
         match &self.content {
             Content::Media(h) => Some(h),
-            Content::Note(_) | Content::Palette(_) => None,
+            Content::Note(_) | Content::Palette(_) | Content::Drawing(_) => None,
         }
     }
     pub fn cropped(&self) -> bool {
@@ -169,6 +179,10 @@ pub struct Board {
     hold: Option<folders::Hold>,
     /// The folders we are in, outermost first.
     trail: Vec<FolderId>,
+    /// The drawings, outside the undo history: they have their own.
+    inks: HashMap<InkId, Ink>,
+    /// Changes with every step that is taken, undone or done again.
+    moment: u64,
 }
 
 impl Board {
@@ -233,7 +247,12 @@ impl Board {
             self.restore(before);
         }
     }
+    /// The same number means that nothing has been done or undone on the board since.
+    pub fn moment(&self) -> u64 {
+        self.moment
+    }
     fn push(&mut self, before: Step) {
+        self.moment += 1;
         self.undo.push(before);
         if self.undo.len() > HISTORY_LIMIT {
             self.undo.remove(0);
@@ -283,8 +302,10 @@ impl Board {
         true
     }
     fn restore(&mut self, step: Step) {
-        self.items = step.items;
+        self.moment += 1;
+        let before = std::mem::replace(&mut self.items, step.items);
         self.folders = step.folders;
+        self.keep_new_inks(&before);
         self.hold = None;
         self.selection = step.selection;
         self.refresh();
@@ -445,7 +466,23 @@ pub fn layout_rows(items: &mut [Item], centre: Pos2) {
 
 #[cfg(test)]
 pub fn test_item(id: ItemId, x: f32, y: f32) -> Item {
-    Item { id, content: Content::Media("x".into()), name: String::new(), x, y, w: 100.0, h: 50.0, sx: 1.0, sy: 1.0, rot: 0.0, crop: FULL_CROP, group: 0, tie: 0 }
+    Item {
+        id,
+        content: Content::Media("x".into()),
+        name: String::new(),
+        x,
+        y,
+        w: 100.0,
+        h: 50.0,
+        sx: 1.0,
+        sy: 1.0,
+        rot: 0.0,
+        crop: FULL_CROP,
+        group: 0,
+        tie: 0,
+        ink: 0,
+        ink_hidden: false,
+    }
 }
 
 #[cfg(test)]
