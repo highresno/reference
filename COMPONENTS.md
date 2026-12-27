@@ -19,7 +19,10 @@
 | Round point to take hold of | `dot` | src/handles.rs |
 | A folder seen from outside | `App::draw_tile` | src/folderview.rs |
 | Something on a canvas, also one seen from outside | `App::draw_unit` | src/folderview.rs |
+| Rounded corners, each its own, also turned | `rounded` | src/palette.rs |
 | Card with colours | `App::draw_palette` | src/palette.rs |
+| Card with tasks, and what lies where on it | `App::draw_tasks`, `Card`, `Face` | src/tasks/card.rs |
+| Text on a card, sharp and broken the same at every zoom | `Letters`, `Face::write` | src/tasks/card.rs |
 | Ground behind the things on a canvas | `App::draw_plate` | src/folderview.rs |
 | Message with buttons in the corner | `Card` | src/update/mod.rs, view.rs |
 | One choice of a few, side by side | `choice` | src/chrome.rs |

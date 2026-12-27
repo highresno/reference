@@ -188,7 +188,7 @@ impl Dropper {
 
 impl App {
     pub fn start_dropper(&mut self) {
-        let any = self.doc.board.items().iter().any(|i| !matches!(i.content, Content::Note(_)) && self.shown(i.id));
+        let any = self.doc.board.items().iter().any(|i| !matches!(i.content, Content::Note(_) | Content::Tasks(_)) && self.shown(i.id));
         if !any {
             self.say("Add a picture to pick colors from");
             return;

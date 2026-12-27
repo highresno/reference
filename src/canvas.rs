@@ -13,6 +13,7 @@ use crate::handles::{Grip, Handles};
 use crate::keymap::{Action, of_number_pad};
 use crate::palette::{HELD_AT, Rgb};
 use crate::platform;
+use crate::tasks::Spot;
 use crate::transform::{Axis, Held, Kind, Transform, set_crop};
 use egui::{CursorIcon, Key, PointerButton, Pos2, Rect, Sense, Vec2, ViewportCommand, pos2, vec2};
 use std::collections::HashSet;
@@ -33,6 +34,8 @@ pub enum Gesture {
         item: Option<Unit>,
         /// What it has hold of on the frame around the selection.
         grip: Option<Grip>,
+        /// What it went down on in a task list.
+        task: Option<(ItemId, Spot)>,
         add: bool,
     },
     Box {
@@ -66,6 +69,8 @@ pub enum Gesture {
         from: ItemId,
         index: usize,
     },
+    /// A task is dragged by its dots: `tasks::Hand` knows which.
+    Task,
     /// Right button: a click is the menu, a drag moves the window.
     Right(WindowDrag),
 }
@@ -129,6 +134,7 @@ pub struct Canvas {
     pub pointed_colour: Option<(ItemId, usize)>,
     /// The colour the menu was opened on.
     pub menu_colour: Option<(ItemId, usize)>,
+    pub tasks: crate::tasks::Hand,
 }
 
 impl Canvas {
@@ -178,8 +184,10 @@ impl App {
         let over = match self.pressed_at() {
             Some(p) => area.contains(p) && self.ctx.layer_id_at(p).is_none_or(|l| l == r.layer_id),
             None => r.contains_pointer(),
-        } && !self.chrome.modal();
+        } || self.menu_on_text(area);
+        let over = over && !self.chrome.modal();
         self.take_edge();
+        self.write_keys(area);
         self.keys(area);
         self.wheel(area, over);
         if self.pen.up() && matches!(self.canvas.gesture, Gesture::None) {
@@ -190,8 +198,15 @@ impl App {
         }
         self.watch_inside(area);
         self.watch_colours(area, over && !self.pen.up());
+        self.watch_tasks(area, over && !self.pen.up());
         self.draw(ui, area, over);
         self.note_editor(area);
+        self.task_editor(area);
+    }
+    /// The right button is for the menu also on the text that is written in a task list.
+    fn menu_on_text(&self, area: Rect) -> bool {
+        let right = self.ctx.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released());
+        right && self.ctx.pointer_latest_pos().is_some_and(|p| area.contains(p) && self.over_task_text(p))
     }
 
     // ---------- keys ----------
@@ -201,11 +216,15 @@ impl App {
             return;
         }
         // while a note is written only saving gets through: Esc and letters belong to the note
-        let writing = self.canvas.note.is_some() || self.ctx.egui_wants_keyboard_input();
+        let writing = self.canvas.note.is_some() || self.canvas.tasks.writing.is_some() || self.ctx.egui_wants_keyboard_input();
         let mut events = self.ctx.input(|i| i.events.clone());
         events.append(&mut self.tabs);
-        for e in events {
+        let mut events = std::collections::VecDeque::from(events);
+        while let Some(e) = events.pop_front() {
             let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { continue };
+            if writing && self.canvas.tasks.writing.is_some() && self.gesture_key(key, modifiers, area) {
+                continue;
+            }
             if writing {
                 let command = modifiers.command || modifiers.ctrl;
                 let save = |a: &Action| matches!(a, Action::Save | Action::SaveAs | Action::New | Action::Open);
@@ -238,6 +257,11 @@ impl App {
                 let again = matches!(a, Action::FrameBack | Action::FrameOn | Action::Undo | Action::Redo) || format!("{a:?}").starts_with("Nudge");
                 if !repeat || again {
                     self.run(a, area);
+                }
+                if self.canvas.tasks.writing.is_some() {
+                    // a fast hand wrote on before the frame was drawn
+                    self.write_later(events);
+                    return;
                 }
             }
         }
@@ -297,7 +321,7 @@ impl App {
                 self.settle_gesture(false);
                 true
             }
-            Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } if matches!(key, Key::Escape | Key::X | Key::Delete) => {
+            Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task if matches!(key, Key::Escape | Key::X | Key::Delete) => {
                 self.settle_gesture(false);
                 true
             }
@@ -400,7 +424,8 @@ impl App {
         self.canvas.hover = if over { self.under(area, p) } else { None };
 
         // panning works in the middle of everything
-        let in_hand = matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. });
+        let in_hand =
+            matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task);
         if over && middle && !in_hand {
             self.canvas.gesture = if held.ctrl { Gesture::ZoomDrag { at: p, y: p.y - p.x, zoom: self.view.now.zoom } } else { Gesture::Pan };
             return;
@@ -522,6 +547,18 @@ impl App {
                     self.canvas.gesture = Gesture::Colour { from, index };
                 }
             }
+            Gesture::Task => {
+                if right {
+                    self.canvas.tasks.let_go();
+                    return;
+                }
+                self.aim_task(area, p);
+                if left_up || !down {
+                    self.drop_task();
+                } else {
+                    self.canvas.gesture = Gesture::Task;
+                }
+            }
             Gesture::Scrub { hash, was_playing } => {
                 self.scrub_to(area, &hash, p);
                 if left_up || !down {
@@ -544,8 +581,14 @@ impl App {
                     self.canvas.gesture = Gesture::Box { from, before };
                 }
             }
-            Gesture::Press { at, item, grip, add } => {
+            Gesture::Press { at, item, grip, task, add } => {
                 if left_up || !down {
+                    if !add
+                        && let Some(task) = task
+                        && self.click_task(area, task, at)
+                    {
+                        return;
+                    }
                     if let Some(c) = self.colour_under(area, at).filter(|_| !add) {
                         self.copy_colour(c);
                         return;
@@ -560,6 +603,13 @@ impl App {
                     }
                 } else if (p - at).length() > DRAG_START {
                     let from = self.view.to_board(area, at);
+                    if grip.is_none() && !add && task.is_some_and(|t| self.lift_task(t)) {
+                        return;
+                    }
+                    // what is written until now stays, also when the move is given up
+                    if let Some(list) = self.canvas.tasks.writing.as_ref().map(|w| w.list) {
+                        self.next_step(list);
+                    }
                     if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
                         let kind = if matches!(g, Grip::Turn(_)) { Kind::Rotate } else { Kind::Scale };
                         let items = self.doc.board.in_hand();
@@ -584,7 +634,7 @@ impl App {
                         self.canvas.gesture = Gesture::Box { from, before: if add { self.doc.board.selection.clone() } else { HashSet::new() } };
                     }
                 } else {
-                    self.canvas.gesture = Gesture::Press { at, item, grip, add };
+                    self.canvas.gesture = Gesture::Press { at, item, grip, task, add };
                 }
             }
             Gesture::Right(mut d) => {
@@ -597,7 +647,11 @@ impl App {
                         } else if self.canvas.hover.is_none() {
                             self.doc.board.selection.clear();
                         }
+                        if !self.canvas.hover.is_some_and(|u| self.canvas.tasks.writes(u.id())) {
+                            self.finish_tasks();
+                        }
                         self.canvas.menu_colour = self.colour_under(area, p);
+                        self.menu_on_task(area, p);
                         self.chrome.open_menu(p);
                     }
                 } else if down {
@@ -607,6 +661,9 @@ impl App {
             }
             Gesture::None => {
                 if !over {
+                    if left && !self.chrome.modal() && !self.over_task_text(p) {
+                        self.finish_tasks();
+                    }
                     return;
                 }
                 if let Some(direction) = self.window_edge(area, p) {
@@ -623,7 +680,11 @@ impl App {
                 if left && self.canvas.note.is_some() {
                     self.finish_note();
                 }
-                let grip = self.grip(area, p);
+                // the writing ends with this, and then things may lie elsewhere
+                let (task, grip) = (self.task_spot(area, p), self.grip(area, p));
+                if left && !self.canvas.hover.is_some_and(|u| self.canvas.tasks.writes(u.id())) && grip.is_none_or(|_| self.chosen_list().is_none()) {
+                    self.finish_tasks();
+                }
                 if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
                     self.point_with(frame, g, world, false);
                 } else if held.ctrl && self.canvas.hover.is_some_and(|u| self.slides(u)) {
@@ -639,7 +700,7 @@ impl App {
                     self.canvas.gesture = Gesture::Scrub { hash, was_playing };
                     return;
                 }
-                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, grip, add: held.ctrl };
+                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, grip, task, add: held.ctrl };
             }
         }
     }
@@ -725,6 +786,10 @@ impl App {
         Handles { middle: self.view.to_screen(area, frame.middle), half: frame.half * self.view.now.zoom, ..frame }
     }
     pub fn grip(&self, area: Rect, p: Pos2) -> Option<Grip> {
+        // what can be pressed in a task list goes before the frame around it
+        if self.task_spot(area, p).is_some_and(|s| s.1.control()) {
+            return None;
+        }
         self.on_screen(area, self.selection_frame()?).grip(p, self.selection_turns())
     }
 

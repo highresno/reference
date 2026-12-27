@@ -304,6 +304,7 @@ pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, inks: Vec<(InkI
             let words = |p: &Pick| match &p.item.content {
                 Content::Note(t) => Some(t.clone()),
                 Content::Palette(c) => Some(c.iter().map(|c| hex(*c)).collect::<Vec<_>>().join("\n")),
+                Content::Tasks(l) => Some(l.as_text(&p.item.name)),
                 Content::Media(_) | Content::Drawing(_) => None,
             };
             let texts: Vec<String> = picks.iter().filter_map(words).collect();

@@ -175,6 +175,11 @@ impl Transform {
                         }
                     }
                     n.set_centre(pivot + offset);
+                    if self.axis.is_some() {
+                        let by = if self.axis == Some(Axis::X) && self.start.len() == 1 { k.abs() } else { 1.0 };
+                        let room = crate::tasks::widening(i.w);
+                        wider(&mut n, i, by.clamp(*room.start(), *room.end()));
+                    }
                     out.items.insert(n.id, n);
                 }
                 out.label = format!("{:.0}%", k * 100.0);
@@ -229,6 +234,7 @@ impl Transform {
         self.pivot = if held.alt { frame.middle } else { frame.at(-point) };
         let one = self.start.len() == 1;
         let pictures = self.start.values().all(|i| i.media().is_some());
+        let list = self.start.values().next().filter(|i| one && i.list().is_some());
         self.cropping = None;
         if held.ctrl
             && one
@@ -247,11 +253,15 @@ impl Transform {
         // never through the anchor: that would mirror it
         let least = (LEAST_SIZE / (frame.half.max_elem() * 2.0).max(1e-3)).min(1.0);
         let k = if k.is_finite() { k.clamp(least, 1000.0) } else { 1.0 };
-        let axis = self.axis.or(match (held.shift && pictures && is_side(point), point.x != 0.0) {
+        // the text in a list is never stretched: a list gets wider, and that from its sides
+        let stretch = held.shift && is_side(point) && (pictures || list.is_some() && point.x != 0.0);
+        let axis = self.axis.or(match (stretch, point.x != 0.0) {
             (false, _) => None,
             (_, true) => Some(Axis::X),
             _ => Some(Axis::Y),
         });
+        let room = list.filter(|_| axis == Some(Axis::X)).map(|i| crate::tasks::widening(i.w));
+        let k = room.map_or(k, |r| k.clamp(*r.start(), *r.end()));
         let by = match axis {
             None => vec2(k, k),
             Some(Axis::X) => vec2(k, 1.0),
@@ -263,6 +273,9 @@ impl Transform {
             let across = !one && i.rot.to_radians().sin().abs() > 0.7;
             n.sx *= if across { by.y } else { by.x };
             n.sy *= if across { by.x } else { by.y };
+            if by.x != by.y {
+                wider(&mut n, i, list.map_or(1.0, |_| by.x));
+            }
             n.set_centre(self.pivot + rotate(rotate(i.centre() - self.pivot, -frame.turned) * by, frame.turned));
             out.items.insert(n.id, n);
         }
@@ -307,6 +320,13 @@ impl Transform {
             guides.push((Axis::Y, line));
         }
         out
+    }
+}
+
+/// A task list is not stretched like a picture: it gets this much wider, and the text in it stays as it is.
+fn wider(n: &mut Item, before: &Item, by: f32) {
+    if before.list().is_some() {
+        (n.w, n.sx, n.sy) = (before.w * by, before.sx, before.sy);
     }
 }
 
@@ -427,6 +447,23 @@ mod tests {
         // no further out than the picture goes
         let (_, i) = pull(vec2(1.0, 1.0), vec2(50.0, 50.0), Held { ctrl: true, ..Default::default() }, 0.0, 1.0);
         assert_eq!(i.crop, crate::board::FULL_CROP);
+    }
+
+    #[test]
+    fn a_list_gets_wider_and_is_never_stretched() {
+        let i = Item { content: crate::board::Content::Tasks(Default::default()), w: 300.0, h: 100.0, ..test_item(1, 0.0, 0.0) };
+        let wide = |by: f32, shift: bool| {
+            let frame = Handles::new(i.corners());
+            let from = pos2(150.0, 0.0);
+            let mut t = Transform::new(Kind::Scale, false, vec![Arc::new(i.clone())], None, from, Some((frame, Grip::Scale(vec2(1.0, 0.0))))).unwrap();
+            t.at(from + vec2(by, 0.0), Held { shift, ..Default::default() }, &[], 0.0).items.remove(&1).unwrap()
+        };
+        let n = wide(60.0, true);
+        assert_eq!((n.w, n.sx, n.sy), (360.0, 1.0, 1.0));
+        assert!((n.bounds().min.x + 150.0).abs() < 1e-3, "the other side stays");
+        assert!((wide(5000.0, true).w - 900.0).abs() < 0.1 && (wide(-280.0, true).w - 200.0).abs() < 0.1);
+        let n = wide(60.0, false);
+        assert_eq!((n.w, n.sx, n.sy), (300.0, 1.2, 1.2));
     }
 
     #[test]

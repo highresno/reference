@@ -31,6 +31,7 @@ mod prefs;
 mod seethrough;
 mod share;
 mod store;
+mod tasks;
 mod theme;
 mod thumbnail;
 mod transform;

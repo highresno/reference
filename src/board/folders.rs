@@ -673,8 +673,19 @@ impl Board {
         for tie in items.iter_mut().map(|i| &mut i.tie).chain(folders.iter_mut().map(|f| &mut f.tie)).filter(|t| **t != 0) {
             *tie = *ties.entry(*tie).or_insert_with(|| self.new_id());
         }
+        let mut there: HashMap<ItemId, ItemId> = HashMap::new();
         for i in &mut items {
-            i.id = self.new_id();
+            let id = self.new_id();
+            there.insert(i.id, id);
+            i.id = id;
+        }
+        // tasks are about the copy of their picture, when that came along
+        for i in &mut items {
+            if let super::Content::Tasks(l) = &mut i.content {
+                for link in l.tasks.iter_mut().filter_map(|t| t.picture.as_mut()) {
+                    link.item = there.get(&link.item).copied().unwrap_or(link.item);
+                }
+            }
         }
         self.copy_inks(&mut items);
         (items, folders)

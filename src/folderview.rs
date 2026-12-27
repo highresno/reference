@@ -137,6 +137,7 @@ impl App {
                 }
             }
             Content::Palette(_) => self.draw_palette(painter, f.area, item, f.t),
+            Content::Tasks(list) => self.draw_tasks(painter, f, item, list),
             Content::Media(hash) => {
                 if let Some(m) = self.doc.store.media(hash) {
                     self.draw_media(painter, f.area, item, &m, f.k, f.middle, f.t);
@@ -213,6 +214,9 @@ impl App {
     // ---------- what is under the pointer ----------
 
     pub fn under(&self, area: Rect, p: Pos2) -> Option<Unit> {
+        if let Some(list) = self.writes_at(area, p) {
+            return Some(Unit::Item(list));
+        }
         self.under_point(self.view.to_board(area, p))
     }
     pub fn under_point(&self, world: Pos2) -> Option<Unit> {
@@ -254,6 +258,8 @@ impl App {
     /// Outlines of what is selected or pointed at, straight around folders.
     pub fn outline_of(&self, unit: Unit) -> Option<[Pos2; 4]> {
         match unit {
+            // a list is written in upright
+            Unit::Item(i) if self.canvas.tasks.writes(i) => self.doc.board.get(i).map(|i| Item { rot: 0.0, ..i.clone() }.corners()),
             Unit::Item(i) => self.doc.board.get(i).map(|i| i.corners()),
             Unit::Folder(_) => self.doc.board.place_of(unit).map(|b| [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]),
         }
@@ -280,7 +286,9 @@ impl App {
             self.view.go(to, time);
         }
 
-        let free = matches!(self.canvas.gesture, Gesture::None | Gesture::Pan | Gesture::ZoomDrag { .. } | Gesture::Carry { .. }) && self.canvas.note.is_none();
+        let free = matches!(self.canvas.gesture, Gesture::None | Gesture::Pan | Gesture::ZoomDrag { .. } | Gesture::Carry { .. })
+            && self.canvas.note.is_none()
+            && self.canvas.tasks.writing.is_none();
         // panned or zoomed on the way: that wins
         if self.inside.going.is_some_and(|(_, to)| to != self.view.target()) {
             self.inside.going = None;

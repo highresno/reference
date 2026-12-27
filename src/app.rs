@@ -221,11 +221,17 @@ impl App {
         Some(t)
     }
     pub fn settle_gesture(&mut self, keep: bool) {
+        let writing = self.canvas.tasks.writing.as_ref().map(|w| w.list);
+        // a new list or task that is still empty is no step, and moving it neither ends nor removes it
+        let open = writing.is_some_and(|l| self.nothing_yet(l));
         match std::mem::take(&mut self.canvas.gesture) {
             Gesture::Pick(d) => self.end_dropper(&d),
             Gesture::Carry { colours, at } if keep => self.place_palette(colours, HELD_AT, at),
+            Gesture::Transform(t) if keep => self.lists_changed_width(&t),
+            Gesture::Transform(t) if open => self.doc.board.put(&t.start.iter().map(|(id, i)| (*id, (**i).clone())).collect()),
             _ => {}
         }
+        self.canvas.tasks.let_go();
         let to = self.canvas.drop_to.take();
         if keep {
             if let Some(to) = to {
@@ -235,9 +241,14 @@ impl App {
                     self.doc.board.selection.clear();
                 }
             }
-            self.doc.board.commit()
-        } else {
-            self.doc.board.cancel()
+        }
+        match (keep, open) {
+            (_, true) => {}
+            (true, _) => self.doc.board.commit(),
+            (false, _) => self.doc.board.cancel(),
+        }
+        if writing.is_some() {
+            self.doc.board.begin();
         }
         self.doc.board.let_go();
         self.canvas.gesture = Gesture::None;
@@ -294,7 +305,7 @@ impl App {
         union(board.on(board.at()).iter().filter(|u| self.unit_shown(**u)).filter_map(|u| board.place_of(*u)))
     }
     /// What the media panel leaves for the pictures.
-    fn free(&self, area: Rect) -> Rect {
+    pub fn free(&self, area: Rect) -> Rect {
         self.free_in(area, self.doc.board.at() != 0)
     }
     /// The same, on the canvas in a folder: there the path is at the top.
@@ -318,18 +329,27 @@ impl App {
     }
 
     pub fn why_not(&self, a: Action) -> bool {
-        !crate::keymap::command(a).selection || !self.doc.board.selection.is_empty()
+        match a {
+            Action::AddTask | Action::HideDone | Action::ClearDone => self.chosen_list().is_some(),
+            _ => !crate::keymap::command(a).selection || !self.doc.board.selection.is_empty(),
+        }
     }
 
     pub fn run(&mut self, a: Action, area: Rect) {
         use Action::*;
         if !self.why_not(a) {
+            if a == AddTask {
+                return; // Enter is pressed for all sorts of reasons
+            }
             self.say("Select something first");
             return;
         }
         // saving does not interrupt writing
         if self.canvas.note.is_some() && a != Save {
             self.finish_note();
+        }
+        if !matches!(a, Save | AddTask | TaskAbout | Rename) {
+            self.finish_tasks();
         }
         if self.pen_runs(a) {
             return;
@@ -497,11 +517,18 @@ impl App {
                 [] => self.say("Nothing is drawn on it"),
                 _ => self.say("Select one drawing"),
             },
+            AddTaskList | AddTask | TaskAbout | TickTask | GoToPicture | UnlinkPicture | RemoveTask | HideDone | ClearDone => self.run_task(a, area),
             PickColors => self.start_dropper(),
             RemoveColor => self.remove_colour(),
             Rename => {
+                // of the list that is written in: go on with its name
+                if self.chosen_list().is_none() {
+                    self.finish_tasks();
+                }
                 if let Some(f) = self.doc.board.selected_folder() {
                     self.ask_folder_name(f);
+                } else if let Some(list) = self.chosen_list() {
+                    self.write_task(area, list, crate::tasks::NAME, crate::tasks::Caret::End);
                 } else {
                     let one = self.doc.board.selected().next().map(|i| i.name.clone()).unwrap_or_default();
                     self.chrome.ask_name(one);
@@ -663,7 +690,7 @@ impl App {
     pub fn link_of(&self, item: &Item) -> Option<String> {
         let link = match &item.content {
             crate::board::Content::Note(t) => t.split_whitespace().find(|w| w.starts_with("http")).map(str::to_string),
-            crate::board::Content::Palette(_) | crate::board::Content::Drawing(_) => None,
+            crate::board::Content::Palette(_) | crate::board::Content::Drawing(_) | crate::board::Content::Tasks(_) => None,
             crate::board::Content::Media(_) => self.doc.media(item)?.url.clone(),
         };
         link.filter(|l| l.starts_with("https://") || l.starts_with("http://"))
@@ -737,7 +764,10 @@ impl App {
                 Gesture::Pick(_) => self.settle_gesture(false),
                 // a new palette waits on the pointer
                 Gesture::None | Gesture::Crop { .. } | Gesture::Carry { .. } => {}
-                _ => self.canvas.gesture = Gesture::None,
+                _ => {
+                    self.canvas.gesture = Gesture::None;
+                    self.canvas.tasks.let_go();
+                }
             }
         }
         if self.click_through && focused && !self.was_focused {

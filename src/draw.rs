@@ -34,7 +34,9 @@ impl App {
         let lifted = self.canvas.drop_to.is_some();
         let here = self.doc.board.on(self.doc.board.at()).to_vec();
         let (above, below): (Vec<Unit>, Vec<Unit>) = here.into_iter().filter(|u| self.unit_shown(*u)).partition(|u| lifted && self.doc.board.held(*u));
-        for u in below.into_iter().chain(above) {
+        // the list that is written in grows over what lies in front of it
+        let (written, below): (Vec<Unit>, Vec<Unit>) = below.into_iter().partition(|u| self.canvas.tasks.writes(u.id()));
+        for u in below.into_iter().chain(written).chain(above) {
             if let Unit::Item(id) = u
                 && cropping == Some(id)
                 && let Some(item) = self.doc.board.get(id)
@@ -54,6 +56,7 @@ impl App {
         } else {
             self.draw_overlay(&painter, area, over, cropping, t);
         }
+        self.draw_lifted(&painter, area, t);
         self.draw_edge(&painter, area, t);
         self.draw_dropper(&painter, area, t);
     }
@@ -183,6 +186,7 @@ impl App {
         if still || matches!(self.canvas.gesture, Gesture::Scrub { .. }) {
             if still
                 && over
+                && !self.canvas.tasks.on_control()
                 && let (Some(f), Some(p)) = (frame, self.ctx.pointer_latest_pos())
             {
                 f.draw_points(painter, p, self.selection_turns(), t);

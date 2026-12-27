@@ -5,11 +5,15 @@ One row per concept. Code names are generic and stable. UI names can change.
 | UI name | Code name | Where defined | Notes / old names |
 | --- | --- | --- | --- |
 | Board | `Board` | src/board.rs | What a `.refboard` file holds |
-| Item | `Item` | src/board.rs | One thing on the board: placed media, a note or a palette |
+| Item | `Item` | src/board.rs | One thing on the board: placed media, a note, a palette or a task list |
 | Media | `Media` | src/board.rs | The file behind an item. The same file is stored once, however many items show it |
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
 | Note | `Content::Note` | src/board.rs | Text on the board |
 | Palette | `Content::Palette` | src/palette.rs | A card with colours on the board. Click a colour to copy its hex, drag it to move it |
+| Task list | `Content::Tasks`, `Tasks` | src/tasks | Shift+T. A card with things to do and a bar for how far along they are. Its name is the name of the item. Not selected it can only be ticked |
+| Task, subtask | `Task`, `Task::sub` | src/tasks/mod.rs | One level of subtasks. A task with subtasks is done when they all are, and only they are counted |
+| Photo link | `Link` | src/tasks/mod.rs | The picture a task is about. Drag a task onto a photo, or right-click the photo |
+| Hide completed | `Tasks::hide`, `Action::HideDone` | src/tasks | "3 hidden" at the bottom of the list shows them again |
 | Pick colors | `Action::PickColors`, `Dropper` | src/dropper.rs | I, as in Create. Click for one colour, swipe for up to six, Shift for more. The palette then follows the pointer until a click |
 | Remove color | `Action::RemoveColor` | src/dropper.rs | In the menu on a colour |
 | Drawing | `Ink`, `Item::ink` | src/ink/mod.rs, src/board/drawn.rs | What is drawn on a picture, with every step of it. Saved in the board file. The undo of the board never touches it |

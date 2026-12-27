@@ -163,7 +163,7 @@ impl Item {
 }
 
 /// A rectangle with its own rounding in every corner, clockwise from top left.
-fn rounded(r: Rect, radii: [f32; 4]) -> Vec<Pos2> {
+pub fn rounded(r: Rect, radii: [f32; 4]) -> Vec<Pos2> {
     let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
     let mut out = vec![];
     for (n, (c, radius)) in corners.into_iter().zip(radii).enumerate() {

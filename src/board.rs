@@ -15,6 +15,7 @@ const HISTORY_LIMIT: usize = 300;
 
 mod drawn;
 mod folders;
+mod lists;
 mod pack;
 mod ties;
 pub use drawn::Place;
@@ -70,6 +71,8 @@ pub enum Content {
     Palette(Vec<[u8; 3]>),
     /// Lines on the empty board. Where its top left corner is in the units they are drawn in.
     Drawing([f32; 2]),
+    /// Things to do. Its name is the name of the item.
+    Tasks(crate::tasks::Tasks),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -132,7 +135,7 @@ impl Item {
     pub fn media(&self) -> Option<&str> {
         match &self.content {
             Content::Media(h) => Some(h),
-            Content::Note(_) | Content::Palette(_) | Content::Drawing(_) => None,
+            Content::Note(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) => None,
         }
     }
     pub fn cropped(&self) -> bool {

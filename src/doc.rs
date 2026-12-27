@@ -86,7 +86,11 @@ impl Doc {
         // boards open on the board itself, looking at the same thing
         let c = self.board.trail().iter().rev().fold(view.target(), |c, f| c.through(self.board.lens(*f)));
         // a note nobody has written in yet is not worth keeping
-        let blank = |i: &Item| matches!(&i.content, Content::Note(t) if t.trim().is_empty());
+        let blank = |i: &Item| match &i.content {
+            Content::Note(t) => t.trim().is_empty(),
+            Content::Tasks(l) => l.untouched(&i.name),
+            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) => false,
+        };
         let items: Vec<Item> = self.board.items().iter().filter(|i| !blank(i)).map(|i| (**i).clone()).collect();
         BoardState { inks: self.board.inks_of(items.iter()), items, folders: self.board.folders().to_vec(), camera: Some([c.zoom, c.centre.x, c.centre.y]) }
     }
@@ -117,6 +121,7 @@ impl App {
     pub fn settle_everything(&mut self) {
         self.finish_note();
         self.put_pen_away();
+        self.finish_tasks();
         self.settle_gesture(true);
         self.imports.retain(|p| !p.finished.load(std::sync::atomic::Ordering::Acquire));
         while let Ok(i) = self.arrived.1.try_recv() {

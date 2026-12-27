@@ -37,6 +37,12 @@ pub mod label {
     pub const COPYING: &str = "Copying";
     pub const PREPARING: &str = "Getting the files ready";
     pub const NEVER_SAVED: &str = "Not saved yet";
+    pub const TICK: &str = "Mark as done";
+    pub const UNTICK: &str = "Mark as not done";
+    pub const HIDE_DONE: &str = "Hide completed";
+    pub const SHOW_DONE: &str = "Show completed";
+    pub const CLEAR_DONE: &str = "Clear completed";
+    pub const DELETE_LIST: &str = "Delete list";
     pub const RESET_KEYS: &str = "Reset all";
     pub const UNDO: &str = "Undo";
     pub const DRAW_ON: &str = "Draw on it";
@@ -585,7 +591,7 @@ impl App {
     fn menu(&self, ui: &mut Ui, t: &Tokens, more: &mut bool) -> Option<Action> {
         use Action::*;
         let board: &[&[Action]] = &[
-            &[Paste, Import, Draw, Note, PickColors],
+            &[Paste, Import, Draw, Note, AddTaskList, PickColors],
             &[FrameAll, Arrange, SelectAll, SelectVectors],
             &[Panel, OnTop, Opacity, CleanView, ClickThrough, Theme],
             &[New, Open, Save, SaveAs],
@@ -594,11 +600,12 @@ impl App {
         let item: &[&[Action]] = &[
             &[Draw, HideInk, ClearInk, WipeKeep, WipeAll],
             &[Copy, CopyImage, CopyPlain, CopyInk, CopyFile, CopyOutlines],
-            &[Focus, Solo, Crop],
+            &[Focus, Solo, Crop, TaskAbout],
             &[Group, Fold, MoveOut, Ungroup, Arrange],
             &[Rename, Reveal, Relink, OpenLink],
             &[RemoveColor, Delete],
         ];
+        let list: &[&[Action]] = &[&[TickTask, GoToPicture, UnlinkPicture, RemoveTask], &[AddTask, HideDone, ClearDone], &[Copy, Focus, Rename], &[MoveOut, Ungroup], &[Delete]];
         let folder: &[&[Action]] = &[&[OpenFolder, MoveOut, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
@@ -612,10 +619,13 @@ impl App {
             rest
         } else if self.doc.board.selected_folder().is_some() {
             folder
+        } else if self.chosen_list().is_some() {
+            list
         } else {
             item
         };
         let inked = self.drawn_selected();
+        let tasks = self.chosen_list().and_then(|l| self.doc.board.get(l)?.list());
         // what can't matter here is left out
         let fits = |a: &Action| match a {
             Ungroup => self.doc.board.grouped() || self.doc.board.selected_units().iter().any(|u| matches!(u, Unit::Folder(_))),
@@ -630,6 +640,10 @@ impl App {
             OpenLink => selected.iter().any(|i| self.link_of(i).is_some()),
             CopyImage | CopyFile => selected.iter().any(|i| i.media().is_some() || i.is_drawing()),
             Crop | Reveal => selected.iter().any(|i| i.media().is_some()),
+            TaskAbout => selected.len() == 1 && selected[0].media().is_some(),
+            TickTask | RemoveTask => self.menu_task().is_some(),
+            GoToPicture | UnlinkPicture => self.menu_task_has_picture(),
+            HideDone | ClearDone => tasks.is_some_and(|l| l.tasks.iter().any(|t| t.done)),
             Updates => self.updates.is_some(),
             RemoveColor => self.canvas.menu_colour.is_some(),
             PickColors => !self.doc.board.items().is_empty(),
@@ -657,6 +671,12 @@ impl App {
                     Draw if !selected.is_empty() => label::DRAW_ON,
                     HideInk if selected.iter().any(|i| inked.contains(&i.id) && !i.ink_hidden) => label::HIDE_DRAWING,
                     HideInk => label::SHOW_DRAWING,
+                    TickTask if self.menu_task().is_some_and(|t| t.1.done) => label::UNTICK,
+                    TickTask => label::TICK,
+                    HideDone if tasks.is_some_and(|l| l.hide) => label::SHOW_DONE,
+                    HideDone => label::HIDE_DONE,
+                    ClearDone => label::CLEAR_DONE,
+                    Delete if tasks.is_some() => label::DELETE_LIST,
                     a => command(*a).name,
                 };
                 let news = self.updates.as_ref().filter(|_| *a == Updates).and_then(|u| u.status());
@@ -683,12 +703,13 @@ impl App {
                     match &i.content {
                         Content::Palette(_) => "palette",
                         Content::Drawing(_) => "drawing",
+                        Content::Tasks(_) => "tasks",
                         _ => "note",
                     }
                     .into()
                 });
-                if matches(&format!("{} {ext}", i.name), text) {
-                    out.push(Hit { what: Found::Item(i.id), name: i.name.clone(), detail: ext, enabled: true, score: 2 });
+                if matches(&format!("{} {ext}", i.title()), text) {
+                    out.push(Hit { what: Found::Item(i.id), name: i.title().into(), detail: ext, enabled: true, score: 2 });
                 }
             }
             for p in &self.prefs.recent {

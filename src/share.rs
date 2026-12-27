@@ -254,7 +254,7 @@ impl App {
         let picks = self.picks();
         let what = match picks.as_slice() {
             [] => return,
-            [one] => one.item.name.clone(),
+            [one] => one.item.title().to_string(),
             many => format!("{} items", many.len()),
         };
         // a vector stays a vector and a video a video, so the drawing cannot be part of the file

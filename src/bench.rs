@@ -1,10 +1,11 @@
 //! `--check <folder>`: drive the app by itself, measure, take pictures and quit. For tests on machines without a person.
 
 use crate::app::App;
-use crate::board::MediaKind;
+use crate::board::{Item, MediaKind};
 use crate::camera::View;
 use crate::keymap::Action;
 use crate::platform::{self, Incoming};
+use crate::tasks::{Task, Tasks};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportCommand};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +13,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 const PALETTE: [crate::palette::Rgb; 3] = [[230, 57, 70], [241, 250, 238], [29, 53, 87]];
+/// A key, and then what is written.
+const LIST: &[(Option<Key>, &str)] = &[
+    (None, " Shoe campaign"),
+    (Some(Key::Enter), "Collect references"),
+    (Some(Key::Enter), "Shots"),
+    (Some(Key::Enter), "Close-up"),
+    (Some(Key::Tab), " of the sole"),
+    (Some(Key::Enter), "Hero"),
+];
+const WRITTEN: &str = "Shoe campaign\n- [ ] Collect references\n- [ ] Shots\n  - [ ] Close-up of the sole\n  - [ ] Hero";
+fn typed((key, text): &(Option<Key>, &str)) -> Vec<Event> {
+    let key = key.map(|key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+    key.into_iter().chain(text.chars().map(|c| Event::Text(c.into()))).collect()
+}
 
 pub struct Bench {
     out: PathBuf,
@@ -149,14 +164,48 @@ impl App {
                 if t > 6.0 {
                     let g = b.gaps();
                     let s = self.doc.pictures.stats();
-                    b.say(format!("zoom and pan: {g}"));
+                    b.say(format!("zoom and pan: {g}, of which our own {:.1} ms", self.own_time()));
                     b.say(format!("pictures {} in {} MB", s.textures, s.bytes >> 20));
                     b.picture(&self.ctx, "2-close");
                     b.next();
                 }
             }
-            // scale everything at once
+            // the same with task lists all over the board, and then without them
             4 => {
+                let all = self.doc.board.bounds().unwrap_or(area);
+                if b.gaps.len() < 3 && self.lists().is_empty() {
+                    self.view.set(View::fit(area, all));
+                    let lists = (0..20).map(|n| self.full_list(all.min + all.size() * egui::vec2((n % 5) as f32 / 5.0, (n / 5) as f32 / 4.0))).collect();
+                    self.doc.board.add(lists, vec![]);
+                    self.doc.board.select(None, false);
+                }
+                let fit = View::fit(area, all);
+                self.view.now.zoom = fit.zoom * 6.0f32.powf(0.5 - 0.5 * (t * 1.7).cos());
+                self.view.now.centre = all.center() + all.size() * 0.35 * egui::vec2((t * 1.3).sin(), (t * 0.9).sin());
+                if t > 6.0 {
+                    let g = b.gaps();
+                    b.say(format!("zoom and pan with 20 task lists: {g}, of which our own {:.1} ms", self.own_time()));
+                    self.run(Action::Undo, area);
+                    b.expect(self.lists().is_empty(), "undo takes the lists away");
+                    b.next();
+                }
+            }
+            // a list as one writes it, faster than the frames. It stays for the saved board
+            5 => {
+                if self.lists().is_empty() {
+                    self.run(Action::FrameAll, area);
+                    let beside = self.doc.board.bounds().unwrap_or(area).right_top() + egui::vec2(40.0, 200.0);
+                    self.add_list(area, beside);
+                    self.write_later(LIST.iter().flat_map(typed).collect());
+                } else if t > 1.0 {
+                    let text = self.lists().first().map(|(name, l)| l.as_text(name)).unwrap_or_default();
+                    b.expect(text == WRITTEN, &format!("a task list as it was written: {text:?}"));
+                    b.picture(&self.ctx, "11-tasks");
+                    b.next();
+                }
+            }
+            // scale everything at once
+            6 => {
                 if b.gaps.len() < 3 {
                     self.run(Action::FrameAll, area);
                     self.run(Action::SelectAll, area);
@@ -175,7 +224,7 @@ impl App {
                 }
             }
             // everything in one folder, in and out of it
-            5 => {
+            7 => {
                 if self.doc.board.folders().is_empty() {
                     self.run(Action::SelectAll, area);
                     self.run(Action::Fold, area);
@@ -204,7 +253,7 @@ impl App {
                     b.next();
                 }
             }
-            6 => {
+            8 => {
                 self.doc.board.select(None, false);
                 let before = self.doc.board.bounds();
                 let far = self.doc.board.items().iter().max_by(|a, c| a.x.total_cmp(&c.x)).map(|i| i.id);
@@ -225,7 +274,7 @@ impl App {
                 b.next();
             }
             // drawing, with the events a hand would make
-            7 if !self.view.moving() && t > 0.3 => {
+            9 if !self.view.moving() && t > 0.3 => {
                 self.run(Action::FrameAll, area);
                 let board = &self.doc.board;
                 let one = board
@@ -238,7 +287,7 @@ impl App {
                 b.expect(one.is_some(), "there is a picture to draw on");
                 b.next();
             }
-            8 if !self.view.moving() && t > 0.3 => {
+            10 if !self.view.moving() && t > 0.3 => {
                 let r = self.doc.board.selection_bounds().map_or(area, |r| self.view.rect_to_screen(area, r)).intersect(area);
                 let at = |x: f32, y: f32| r.min + r.size() * egui::vec2(x, y);
                 b.key(Key::B, Modifiers::NONE);
@@ -252,7 +301,7 @@ impl App {
                 b.key(Key::Z, Modifiers::CTRL);
                 b.next();
             }
-            9 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
+            11 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
                 let ink = self.pen.act.and_then(|a| self.doc.board.ink_of(a));
                 let (steps, shown) = ink.map_or((0, 0), |k| (k.line().len(), k.shown().len()));
                 b.expect((steps, shown) == (4, 3), &format!("three lines and the eraser, which is undone: {steps} steps, {shown} shown"));
@@ -267,7 +316,7 @@ impl App {
                 b.events.extend(std::iter::repeat_n(Event::PointerMoved(r.center()), 20));
                 b.next();
             }
-            10 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
+            12 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
                 b.expect(self.doc.board.selected().next().is_some_and(|i| i.is_drawing()), "Ctrl draws on the board, also over a picture");
                 b.expect(self.pen.panel.is_some(), "a right click opens the settings");
                 b.picture(&self.ctx, "10-pen");
@@ -276,7 +325,7 @@ impl App {
                 b.steps = self.drawn_steps();
                 b.next();
             }
-            11 if b.events.is_empty() && t > 0.5 => {
+            13 if b.events.is_empty() && t > 0.5 => {
                 b.expect(!self.pen.up() && self.doc.board.selection.len() == 1, "Esc puts the pen away, and what was drawn is selected");
                 self.prefs.panel = true;
                 let dir = b.out.join("Project");
@@ -288,14 +337,14 @@ impl App {
                 self.save_to(path);
                 b.next();
             }
-            12 if !self.doc.unsaved() => {
+            14 if !self.doc.unsaved() => {
                 let path = b.out.join("Project").join("Board.refboard");
                 let size = std::fs::metadata(&path).map_or(0, |m| m.len());
                 b.expect(size > 0, &format!("saved {} MB in {:.2} s", size >> 20, t));
                 b.picture(&self.ctx, "3-panel");
                 b.next();
             }
-            13 if t > 0.3 => {
+            15 if t > 0.3 => {
                 let n = self.doc.board.items().len();
                 b.say(format!("reopening {n} items"));
                 b.asked = b.asked * 1000 + n; // carried to the next step
@@ -303,45 +352,46 @@ impl App {
                 self.open(&b.out.join("Project").join("Board.refboard"));
                 b.next();
             }
-            14 if idle && t > 0.05 => {
+            16 if idle && t > 0.05 => {
                 let n = b.asked % 1000;
                 b.asked /= 1000;
                 b.expect(self.doc.board.items().len() == n, "the saved board opens with everything on it");
                 b.expect(self.doc.board.folders().len() == 1, "and with its folder");
                 b.expect(self.palettes() == [PALETTE], "and with its palette");
+                b.expect(self.lists().iter().any(|(name, l)| l.as_text(name) == WRITTEN), "and with its task list");
                 b.expect(self.drawn_steps() == b.steps && b.steps.iter().sum::<usize>() == 5, &format!("and with every step of its drawings: {:?}", self.drawn_steps()));
                 b.say(format!("opened and drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
                 self.run(Action::Theme, area);
                 self.chrome.open_menu(area.center());
                 b.next();
             }
-            15 if t > 0.3 => {
+            17 if t > 0.3 => {
                 b.picture(&self.ctx, "4-light");
                 b.next();
             }
-            16 if t > 0.3 => {
+            18 if t > 0.3 => {
                 self.run(Action::Theme, area);
                 self.chrome.ask_search();
                 b.next();
             }
-            17 if t > 0.3 => {
+            19 if t > 0.3 => {
                 b.picture(&self.ctx, "5-search");
                 b.next();
             }
-            18 => {
+            20 => {
                 self.chrome.close();
                 self.ask_save();
                 b.next();
             }
             // the file window: saving where this board lies, then adding from where its pictures came from
-            19 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+            21 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
                 let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
                 b.say(format!("saving in {about}"));
                 b.expect(about.contains("Project with ") && about.contains("name \"Board\""), "the board is suggested where it lies");
                 b.picture(&self.ctx, "7-save");
                 b.next();
             }
-            20 if t > 0.3 => {
+            22 if t > 0.3 => {
                 self.chrome.files.close();
                 let from = self.doc.store.all_media().iter().find_map(|m| m.source.clone()).map(PathBuf::from);
                 if let Some(d) = from.as_ref().and_then(|p| p.parent()) {
@@ -351,13 +401,13 @@ impl App {
                 self.ask_files();
                 b.next();
             }
-            21 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+            23 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
                 let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
                 b.expect(!about.contains("with 0 entries"), &format!("adding from {about}"));
                 b.picture(&self.ctx, "8-add");
                 b.next();
             }
-            22 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
+            24 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
                 b.say(if b.failed { "RESULT failed".into() } else { "RESULT ok".into() });
                 let code = i32::from(b.failed);
                 self.on_exit_now();
@@ -368,6 +418,17 @@ impl App {
         self.bench = Some(b);
     }
 
+    /// What the app itself used of a frame lately, without the graphics card.
+    fn own_time(&self) -> f32 {
+        self.frames.iter().sum::<f32>() / self.frames.len().max(1) as f32
+    }
+    fn lists(&self) -> Vec<(&str, &Tasks)> {
+        self.doc.board.items().iter().filter_map(|i| Some((i.name.as_str(), i.list()?))).collect()
+    }
+    fn full_list(&mut self, at: egui::Pos2) -> Item {
+        let task = |n: u32| Task { id: n, text: format!("Task {n} with words enough for more than one line"), done: n.is_multiple_of(3), sub: n % 4 == 2, picture: None };
+        self.new_list(at, Tasks { tasks: (1..=10).map(task).collect(), hide: false })
+    }
     fn palettes(&self) -> Vec<&[crate::palette::Rgb]> {
         self.doc.board.items().iter().filter_map(|i| i.colours()).collect()
     }
