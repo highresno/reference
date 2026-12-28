@@ -44,12 +44,12 @@ impl Board {
         });
         out
     }
-    /// A list is as high as what is in it. Its top stays, and with `follow` the lists right below it come along.
-    /// While it is seen upright that is
-    /// where its top is. It follows from what was done, so it is no step of its own. Pictures never move by themselves.
-    pub fn fit_height(&mut self, id: ItemId, h: f32, follow: bool, upright: bool) {
+    /// Something is as large as what is in it. Its top left corner stays, and with `follow` the lists and cards right
+    /// below it come along. While it is seen upright that is where its corner is. It follows from what was done, so it
+    /// is no step of its own. Pictures never move by themselves.
+    pub fn fit_size(&mut self, id: ItemId, size: Vec2, follow: bool, upright: bool) {
         let Some(item) = self.get(id) else { return };
-        let grown = (h - item.h) * item.sy.abs();
+        let grown = (size - vec2(item.w, item.h)) * vec2(item.sx.abs(), item.sy.abs());
         let mut below: HashSet<ItemId> = HashSet::new();
         if follow {
             self.find_below(item, &mut below);
@@ -58,21 +58,26 @@ impl Board {
             for i in items.iter_mut() {
                 if i.id == id {
                     let i = Arc::make_mut(i);
-                    i.h = h;
-                    i.set_centre(i.centre() + rotate(vec2(0.0, grown / 2.0), if upright { 0.0 } else { i.rot }));
+                    (i.w, i.h) = size.into();
+                    i.set_centre(i.centre() + rotate(grown / 2.0, if upright { 0.0 } else { i.rot }));
                 } else if below.contains(&i.id) {
-                    Arc::make_mut(i).y += grown;
+                    Arc::make_mut(i).y += grown.y;
                 }
             }
         });
     }
+    pub fn fit_height(&mut self, id: ItemId, h: f32, follow: bool, upright: bool) {
+        if let Some(w) = self.get(id).map(|i| i.w) {
+            self.fit_size(id, vec2(w, h), follow, upright);
+        }
+    }
     fn find_below(&self, item: &Item, found: &mut HashSet<ItemId>) {
-        if item.rot != 0.0 {
+        if item.rot != 0.0 || !item.grows() {
             return;
         }
         let b = item.bounds();
         let reach = 2.0 * GAP * item.sy.abs().max(1.0);
-        for i in self.items.iter().filter(|i| i.id != item.id && i.list().is_some() && i.rot == 0.0 && i.group == item.group) {
+        for i in self.items.iter().filter(|i| i.id != item.id && i.grows() && i.rot == 0.0 && i.group == item.group) {
             let c = i.bounds();
             if (c.min.y - b.max.y).abs() <= reach && (c.center().x - b.center().x).abs() < b.width().min(c.width()) / 2.0 && found.insert(i.id) {
                 self.find_below(i, found);

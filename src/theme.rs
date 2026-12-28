@@ -24,7 +24,8 @@ pub struct Tokens {
     pub danger: Color32,
     pub halo: Color32,
     pub dim: Color32,
-    pub note: Color32,
+    /// The five papers of a sticky, in the order of `notes::Paper`.
+    pub papers: [Color32; 5],
     /// Behind see-through pictures that would not stand out from the board.
     pub plate: Color32,
 }
@@ -50,7 +51,7 @@ pub const DARK: Tokens = Tokens {
     danger: hex(0xFF8F66),
     halo: Color32::from_rgba_premultiplied(0, 0, 0, 140),
     dim: Color32::from_rgba_premultiplied(0, 0, 0, 150),
-    note: hex(0x2B2B30),
+    papers: [hex(0xE6D389), hex(0xE5ABA2), hex(0xA5CAA2), hex(0x9FC0E4), hex(0xBFB0F0)],
     plate: hex(0xD9D9DF),
 };
 pub const LIGHT: Tokens = Tokens {
@@ -70,7 +71,7 @@ pub const LIGHT: Tokens = Tokens {
     danger: hex(0xB8431A),
     halo: Color32::from_rgba_premultiplied(200, 200, 200, 200),
     dim: Color32::from_rgba_premultiplied(0, 0, 0, 110),
-    note: hex(0xFFFFFF),
+    papers: [hex(0xF8E8A4), hex(0xF7CAC2), hex(0xC6E4C2), hex(0xC2DAF5), hex(0xD9CFF8)],
     plate: hex(0x3A3A42),
 };
 
@@ -84,6 +85,8 @@ pub const BAR: f32 = 36.0;
 pub const PANEL: f32 = 248.0;
 /// The white border of a photo, in both themes.
 pub const PHOTO: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF7);
+/// What is written on a sticky, whatever its paper.
+pub const ON_PAPER: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x20);
 pub const RADIUS: f32 = 3.0;
 pub const RADIUS_POPOVER: f32 = 6.0;
 pub const S1: f32 = 4.0;
@@ -145,6 +148,12 @@ pub mod icon {
     pub const REDO: char = '\u{e020}';
     pub const FORK: char = '\u{e021}';
     pub const TRASH: char = '\u{e022}';
+    pub const CARD: char = '\u{e023}';
+    pub const STICKY: char = '\u{e024}';
+    pub const TEXT: char = '\u{e025}';
+    pub const SPOT: char = '\u{e026}';
+    pub const TASKS: char = '\u{e027}';
+    pub const PALETTE: char = '\u{e028}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {

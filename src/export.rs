@@ -248,7 +248,7 @@ fn for_offer(rgba: image::RgbaImage) -> Result<OfferImage, String> {
     Ok(OfferImage { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw(), png })
 }
 
-pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, inks: Vec<(InkId, Ink)>, form: Form) -> Copied {
+pub fn copy(store: &Store, picks: &[Pick], pins: Vec<Item>, folders: Vec<Folder>, inks: Vec<(InkId, Ink)>, form: Form) -> Copied {
     let media: Vec<(&Pick, &Arc<Media>)> = picks.iter().filter_map(|p| Some((p, p.media.as_ref()?))).collect();
     if matches!(form, Form::Image | Form::Plain | Form::Ink) {
         let show = match form {
@@ -302,7 +302,7 @@ pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, inks: Vec<(InkI
         }
         if out.text.is_none() {
             let words = |p: &Pick| match &p.item.content {
-                Content::Note(t) => Some(t.clone()),
+                Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) => p.item.words().map(str::to_string),
                 Content::Palette(c) => Some(c.iter().map(|c| hex(*c)).collect::<Vec<_>>().join("\n")),
                 Content::Tasks(l) => Some(l.as_text(&p.item.name)),
                 Content::Media(_) | Content::Drawing(_) => None,
@@ -330,7 +330,7 @@ pub fn copy(store: &Store, picks: &[Pick], folders: Vec<Folder>, inks: Vec<(InkI
     {
         return Err(e.clone());
     }
-    let bundle = (form == Form::All).then(|| Bundle { items: picks.iter().map(|p| (*p.item).clone()).collect(), folders, inks, media: from });
+    let bundle = (form == Form::All).then(|| Bundle { items: picks.iter().map(|p| (*p.item).clone()).chain(pins).collect(), folders, inks, media: from });
     out.own = bundle.as_ref().and_then(|b| serde_json::to_vec(b).ok());
     Ok((out, bundle, missing))
 }
@@ -349,7 +349,7 @@ mod tests {
         item.content = Content::Media(m.hash.clone());
         store.put(m, Some(svg.to_vec()));
         let pick = |i: &Item| Pick { item: Arc::new(i.clone()), seen: i.clone(), media: store.media(i.media().unwrap()), ink: None, at: 0.0 };
-        let all = |i: &Item| copy(&store, &[pick(i)], vec![], vec![], Form::All).unwrap().0;
+        let all = |i: &Item| copy(&store, &[pick(i)], vec![], vec![], vec![], Form::All).unwrap().0;
         let o = all(&item);
         assert_eq!(o.svg.as_deref(), Some(&svg[..]));
         assert!(o.pdf.unwrap().starts_with(b"%PDF"));
@@ -380,7 +380,7 @@ mod tests {
         let mut other = item.clone();
         other.id = 2;
         other.x = item.bounds().width() * 2.0;
-        let both = copy(&store, &[pick(&item), pick(&other)], vec![], vec![], Form::Image).unwrap().0.image.unwrap();
+        let both = copy(&store, &[pick(&item), pick(&other)], vec![], vec![], vec![], Form::Image).unwrap().0.image.unwrap();
         assert!(both.width > both.height * 2, "{} x {}", both.width, both.height);
         assert_eq!((both.rgba[3], both.rgba[both.width as usize * 2 + 3]), (255, 0), "see-through between them");
         store.close(false);
@@ -400,7 +400,7 @@ mod tests {
         line.points = vec![[0.0, 10.0, 1.0], [30.0, 10.0, 1.0]];
         let ink: Strokes = Arc::new(vec![Arc::new(line)]);
         let pick = Pick { item: Arc::new(item.clone()), seen: item.clone(), media: store.media(item.media().unwrap()), ink: Some(ink.clone()), at: 0.0 };
-        let get = |form| copy(&store, std::slice::from_ref(&pick), vec![], vec![], form).unwrap().0;
+        let get = |form| copy(&store, std::slice::from_ref(&pick), vec![], vec![], vec![], form).unwrap().0;
         // in the cropped half, on the line and beside it
         let at = |i: &OfferImage, x: usize| <[u8; 4]>::try_from(&i.rgba[(10 * i.width as usize + x) * 4..][..4]).unwrap();
         for (form, on, off) in [(Form::Image, [250, 10, 0, 255], [0, 0, 200, 255]), (Form::Plain, [0, 0, 200, 255], [0, 0, 200, 255]), (Form::Ink, [250, 10, 0, 255], [0, 0, 0, 0])]
@@ -415,7 +415,7 @@ mod tests {
         // one on the empty board
         let own = Item::drawing(2, ink[0].shape().bounds);
         let pick = Pick { item: Arc::new(own.clone()), seen: own, media: None, ink: Some(ink), at: 0.0 };
-        let o = copy(&store, &[pick], vec![], vec![], Form::All).unwrap().0;
+        let o = copy(&store, &[pick], vec![], vec![], vec![], Form::All).unwrap().0;
         let i = o.image.unwrap();
         assert!(i.width > i.height * 5 && at(&i, i.width as usize / 2)[3] == 255 && o.files.len() == 1);
         store.close(false);

@@ -56,7 +56,7 @@ fn layer() -> LayerId {
     LayerId::new(Order::Middle, Id::unique("task"))
 }
 /// Changes what is written, or where.
-fn typing(e: &Event) -> bool {
+pub fn typing(e: &Event) -> bool {
     matches!(e, Event::Key { pressed: true, .. } | Event::Text(_) | Event::Paste(_) | Event::Copy | Event::Cut | Event::Ime(_))
 }
 
@@ -158,7 +158,7 @@ impl App {
 
     /// What was done until now is a step of its own. A new list with nothing in it goes on being one that is new.
     pub fn next_step(&mut self, list: ItemId) {
-        if !self.canvas.tasks.writes(list) {
+        if !self.writes_in(list) {
             return;
         }
         if self.nothing_yet(list) {
@@ -178,7 +178,7 @@ impl App {
             }
         }
     }
-    fn end_step(&mut self, list: ItemId) {
+    pub fn end_step(&mut self, list: ItemId) {
         self.fit_lists();
         let same = match (self.doc.board.was(list), self.doc.board.get(list)) {
             (Some(a), Some(b)) => a.name == b.name && a.content == b.content && a.lies_as(b),
@@ -543,8 +543,9 @@ fn readable(fits: f32) -> f32 {
     fits.clamp(READABLE / letters_of(NAME + 1).size, CLOSEST)
 }
 
-fn untouched(item: &Item) -> bool {
-    item.list().is_some_and(|l| l.untouched(&item.name))
+/// Nobody has written anything in it yet, a list or a note.
+pub fn untouched(item: &Item) -> bool {
+    item.list().is_some_and(|l| l.untouched(&item.name)) || item.words().is_some_and(|w| w.trim().is_empty())
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ const HISTORY_LIMIT: usize = 300;
 mod drawn;
 mod folders;
 mod lists;
+mod noted;
 mod pack;
 mod ties;
 pub use drawn::Place;
@@ -66,7 +67,13 @@ pub struct Media {
 #[serde(rename_all = "snake_case")]
 pub enum Content {
     Media(String),
+    /// A card. The first line is its title.
     Note(String),
+    Sticky(crate::notes::Sticky),
+    /// Letters without a card.
+    Text(crate::notes::Text),
+    /// A note on a spot in a picture.
+    Pin(crate::notes::Pin),
     /// Colours picked from the pictures.
     Palette(Vec<[u8; 3]>),
     /// Lines on the empty board. Where its top left corner is in the units they are drawn in.
@@ -135,7 +142,7 @@ impl Item {
     pub fn media(&self) -> Option<&str> {
         match &self.content {
             Content::Media(h) => Some(h),
-            Content::Note(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) => None,
+            Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) => None,
         }
     }
     pub fn cropped(&self) -> bool {
@@ -195,6 +202,7 @@ impl Board {
     }
     pub fn load(mut items: Vec<Item>, mut folders: Vec<Folder>) -> Self {
         folders::groups_of_old(&mut items, &folders);
+        noted::free_lost_pins(&mut items);
         let named = folders::piles_with_names(&folders);
         let old = folders::tiles_of_old(&items, &mut folders);
         let next_id = items.iter().map(|i| i.id.max(i.group).max(i.tie)).chain(folders.iter().map(|f| f.id.max(f.tie))).max().unwrap_or(0) + 1;
@@ -345,6 +353,7 @@ impl Board {
     }
     fn change_now(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>, &mut Vec<Folder>)) {
         change(Arc::make_mut(&mut self.items), Arc::make_mut(&mut self.folders));
+        noted::follow(Arc::make_mut(&mut self.items));
         folders::tidy(&mut self.items, &mut self.folders);
         self.refresh();
         self.revision += 1;
@@ -356,7 +365,8 @@ impl Board {
     }
     /// The copies are selected and lie in front.
     pub fn duplicate_selected(&mut self) {
-        let copies: Vec<Item> = self.selected().map(|i| (**i).clone()).collect();
+        let mut copies: Vec<Item> = self.selected().map(|i| (**i).clone()).collect();
+        copies.extend(self.pins_in(&self.selection));
         let (copies, folders) = self.renumber(copies, self.selected_folders(), true);
         self.add(copies, folders);
     }

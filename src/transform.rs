@@ -175,10 +175,8 @@ impl Transform {
                         }
                     }
                     n.set_centre(pivot + offset);
-                    if self.axis.is_some() {
-                        let by = if self.axis == Some(Axis::X) && self.start.len() == 1 { k.abs() } else { 1.0 };
-                        let room = crate::tasks::widening(i.w);
-                        wider(&mut n, i, by.clamp(*room.start(), *room.end()));
+                    if let Some(axis) = self.axis {
+                        reshape(&mut n, i, axis, if self.start.len() == 1 { k.abs() } else { 1.0 });
                     }
                     out.items.insert(n.id, n);
                 }
@@ -234,7 +232,10 @@ impl Transform {
         self.pivot = if held.alt { frame.middle } else { frame.at(-point) };
         let one = self.start.len() == 1;
         let pictures = self.start.values().all(|i| i.media().is_some());
-        let list = self.start.values().next().filter(|i| one && i.list().is_some());
+        let axis_of = if point.x != 0.0 { Axis::X } else { Axis::Y };
+        // lists and notes: their letters are never stretched, it is the paper that gets another shape
+        let shape = self.start.values().next().filter(|_| one && is_side(point)).and_then(|i| Some((i, i.reshapes(axis_of)?)));
+        let text = shape.as_ref().is_some_and(|s| s.0.note() == Some(crate::notes::Kind::Text));
         self.cropping = None;
         if held.ctrl
             && one
@@ -253,15 +254,10 @@ impl Transform {
         // never through the anchor: that would mirror it
         let least = (LEAST_SIZE / (frame.half.max_elem() * 2.0).max(1e-3)).min(1.0);
         let k = if k.is_finite() { k.clamp(least, 1000.0) } else { 1.0 };
-        // the text in a list is never stretched: a list gets wider, and that from its sides
-        let stretch = held.shift && is_side(point) && (pictures || list.is_some() && point.x != 0.0);
-        let axis = self.axis.or(match (stretch, point.x != 0.0) {
-            (false, _) => None,
-            (_, true) => Some(Axis::X),
-            _ => Some(Axis::Y),
-        });
-        let room = list.filter(|_| axis == Some(Axis::X)).map(|i| crate::tasks::widening(i.w));
-        let k = room.map_or(k, |r| k.clamp(*r.start(), *r.end()));
+        // the side of a text is how long its lines are, also without Shift
+        let stretch = is_side(point) && (held.shift && (pictures || shape.is_some()) || text);
+        let axis = self.axis.or(stretch.then_some(axis_of));
+        let k = shape.filter(|_| axis == Some(axis_of)).map_or(k, |(_, r)| k.clamp(*r.start(), *r.end()));
         let by = match axis {
             None => vec2(k, k),
             Some(Axis::X) => vec2(k, 1.0),
@@ -273,8 +269,8 @@ impl Transform {
             let across = !one && i.rot.to_radians().sin().abs() > 0.7;
             n.sx *= if across { by.y } else { by.x };
             n.sy *= if across { by.x } else { by.y };
-            if by.x != by.y {
-                wider(&mut n, i, list.map_or(1.0, |_| by.x));
+            if let Some(axis) = axis {
+                reshape(&mut n, i, axis, if one { k } else { 1.0 });
             }
             n.set_centre(self.pivot + rotate(rotate(i.centre() - self.pivot, -frame.turned) * by, frame.turned));
             out.items.insert(n.id, n);
@@ -323,10 +319,13 @@ impl Transform {
     }
 }
 
-/// A task list is not stretched like a picture: it gets this much wider, and the text in it stays as it is.
-fn wider(n: &mut Item, before: &Item, by: f32) {
-    if before.list().is_some() {
-        (n.w, n.sx, n.sy) = (before.w * by, before.sx, before.sy);
+/// Lists and notes are not stretched like a picture: the paper gets this much larger, as far as it can, and the letters
+/// stay as they are.
+fn reshape(n: &mut Item, before: &Item, axis: Axis, by: f32) {
+    if let Some(room) = before.reshapes(axis) {
+        n.reshape(before, axis, by.clamp(*room.start(), *room.end()));
+    } else if before.list().is_some() || before.note().is_some() {
+        (n.sx, n.sy) = (before.sx, before.sy);
     }
 }
 

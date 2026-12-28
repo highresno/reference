@@ -194,7 +194,7 @@ fn stays(a: Action) -> bool {
 }
 /// These may put it away with a key. The others would change what was selected, which can't be seen now.
 fn leaves(a: Action) -> bool {
-    matches!(a, Action::New | Action::Open | Action::Import | Action::Paste | Action::Note | Action::PickColors)
+    matches!(a, Action::New | Action::Open | Action::Import | Action::Paste | Action::AddMenu | Action::AddTaskList | Action::PickColors) || crate::notes::kind_of(a).is_some()
 }
 
 impl App {

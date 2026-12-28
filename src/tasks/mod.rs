@@ -7,7 +7,7 @@ mod hand;
 mod write;
 pub use card::Spot;
 pub use hand::{Hand, widening};
-pub use write::Caret;
+pub use write::{Caret, typing, untouched};
 
 use crate::board::ItemId;
 use serde::{Deserialize, Serialize};

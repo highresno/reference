@@ -107,7 +107,7 @@ impl App {
             });
         }
         if let Some(text) = found.note {
-            items.push(self.note(text));
+            items.push(self.new_note(crate::notes::Kind::Card, found.at, text));
         }
         if !items.is_empty() {
             log::info!("added {} items", items.len());
@@ -150,6 +150,10 @@ impl App {
         self.doc.board.bring_inks(&mut items, inks);
         let (mut items, mut folders) = self.doc.board.renumber(items, folders, false);
         self.doc.board.land(0, false, Some(at), &mut items, &mut folders);
+        // a pin that came without its picture belongs to the one it lands on
+        for i in items.iter_mut().filter(|i| i.is_pin() && i.stands_in().is_none()) {
+            self.doc.board.stick(i);
+        }
         (items, folders)
     }
     /// Where something that comes in at `at` belongs: the folder there, or this canvas.
@@ -168,29 +172,6 @@ impl App {
         board.selection = board.ids_of(&units);
         // in a folder new things find a place of their own, which can be anywhere
         self.canvas.show_all = !units.is_empty() && self.doc.board.at() != 0;
-    }
-
-    /// As large on screen as any other, however far out the view is.
-    pub fn note(&mut self, text: String) -> Item {
-        let k = 1.0 / self.view.now.zoom.max(1e-4);
-        let (w, h) = self.note_size(&text);
-        Item {
-            id: self.doc.board.new_id(),
-            name: crate::notes::name_of(&text),
-            content: Content::Note(text),
-            x: 0.0,
-            y: 0.0,
-            w,
-            h,
-            sx: k,
-            sy: k,
-            rot: 0.0,
-            crop: FULL_CROP,
-            group: 0,
-            tie: 0,
-            ink: 0,
-            ink_hidden: false,
-        }
     }
 
     pub fn receive(&mut self, area: Rect) {
@@ -230,6 +211,10 @@ impl App {
         }
     }
 
+    /// Where a new thing goes: where the menu for it was opened, else at the pointer.
+    pub fn spot_for_new(&mut self, area: Rect) -> Pos2 {
+        self.canvas.add_at.take().unwrap_or_else(|| self.pointer_on_board(area))
+    }
     /// The pointer when it is over the window, else the middle of the view.
     pub fn pointer_on_board(&self, area: Rect) -> Pos2 {
         let p = self.ctx.pointer_latest_pos().filter(|p| area.contains(*p)).unwrap_or(area.center());
@@ -270,10 +255,12 @@ impl App {
         let (store, ctx) = (self.doc.store.clone(), self.ctx.clone());
         let folders = self.doc.board.selected_folders();
         let inks = self.doc.board.inks_of(picks.iter().map(|p| &*p.item));
+        // what stands in the pictures comes along to another board, but is nothing for other programs
+        let pins = self.doc.board.pins_in(&picks.iter().map(|p| p.item.id).collect());
         let ids = if cut { picks.iter().map(|p| p.item.id).collect() } else { HashSet::new() };
         std::thread::spawn(move || {
-            let made =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::copy(&store, &picks, folders, inks, form))).unwrap_or_else(|_| Err("it can't be read".into()));
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::copy(&store, &picks, pins, folders, inks, form)))
+                .unwrap_or_else(|_| Err("it can't be read".into()));
             let _ = send.send(made);
             ctx.request_repaint();
         });

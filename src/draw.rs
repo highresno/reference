@@ -35,7 +35,7 @@ impl App {
         let here = self.doc.board.on(self.doc.board.at()).to_vec();
         let (above, below): (Vec<Unit>, Vec<Unit>) = here.into_iter().filter(|u| self.unit_shown(*u)).partition(|u| lifted && self.doc.board.held(*u));
         // the list that is written in grows over what lies in front of it
-        let (written, below): (Vec<Unit>, Vec<Unit>) = below.into_iter().partition(|u| self.canvas.tasks.writes(u.id()));
+        let (written, below): (Vec<Unit>, Vec<Unit>) = below.into_iter().partition(|u| self.writes_in(u.id()));
         for u in below.into_iter().chain(written).chain(above) {
             if let Unit::Item(id) = u
                 && cropping == Some(id)
@@ -48,7 +48,10 @@ impl App {
                 painter.add(Shape::convex_polygon(quad.to_vec(), t.dim, Stroke::NONE));
             }
             let dim = self.dim(u);
-            self.draw_unit(&faded(&painter, dim), f, u, Lens::SAME);
+            // pins lie above it all
+            if !self.doc.board.get(u.id()).is_some_and(Item::is_pin) {
+                self.draw_unit(&faded(&painter, dim), f, u, Lens::SAME);
+            }
         }
         self.draw_new_line(&painter, f);
         if self.pen.up() {
@@ -56,6 +59,7 @@ impl App {
         } else {
             self.draw_overlay(&painter, area, over, cropping, t);
         }
+        self.draw_pins(&painter, area, t);
         self.draw_lifted(&painter, area, t);
         self.draw_edge(&painter, area, t);
         self.draw_dropper(&painter, area, t);
