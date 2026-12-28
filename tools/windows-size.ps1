@@ -1,6 +1,7 @@
 # Makes the window small and large in every way a hand can, and right-clicks on it, on real Windows.
 param([string]$App, [string]$Media, [string]$Out)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Threading;
 public static class S {
@@ -34,9 +35,10 @@ public static class S {
   }
   // the right button, with a hand that moves `by` before it lets go
   public static void Right(int x, int y, int by) {
-    Move(x, y); Thread.Sleep(300); Button(8); Thread.Sleep(60);
-    for (int i = 1; i <= 3; i++) { Move(x + by * i / 3, y); Thread.Sleep(40); }
-    Button(16); Thread.Sleep(700);
+    // slow enough for a computer without a graphics card to see each step
+    Move(x, y); Thread.Sleep(500); Button(8); Thread.Sleep(300);
+    for (int i = 1; i <= 6; i++) { Move(x + by * i / 6, y); Thread.Sleep(150); }
+    Thread.Sleep(300); Button(16); Thread.Sleep(700);
   }
 }
 '@
@@ -44,9 +46,9 @@ public static class S {
 New-Item -ItemType Directory -Force $Out | Out-Null
 $script:bad = 0
 function Expect($ok, $what) { if ($ok) { "ok      $what" } else { $script:bad++; "FAILED  $what" } }
-function Begin($name) {
+function Begin($name, $some) {
   $env:REFERENCE_DATA = "$Out\$name"; New-Item -ItemType Directory -Force $env:REFERENCE_DATA | Out-Null
-  $files = Get-ChildItem $Media -File | ForEach-Object { '"' + $_.FullName + '"' }
+  $files = Get-ChildItem $Media -File | Group-Object Extension | ForEach-Object { $_.Group | Select-Object -First $some } | ForEach-Object { '"' + $_.FullName + '"' }
   $script:p = Start-Process $App -ArgumentList $files -PassThru
   $null = $script:p.Handle; Start-Sleep 7; $script:p.Refresh(); $script:h = $script:p.MainWindowHandle
 }
@@ -56,14 +58,20 @@ function Alive($what) {
   if (-not $alive) { "  it stopped with $($script:p.ExitCode)" }
   Get-Content "$env:REFERENCE_DATA\log.txt" | Select-String 'ERROR|panick' -Context 0, 40 | Select-Object -First 2
 }
+function Shot($name) {
+  $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height; $g = [Drawing.Graphics]::FromImage($i)
+  $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $i.Save("$Out\$name.png"); $g.Dispose(); $i.Dispose()
+}
 function Finish { if (-not $script:p.HasExited) { $script:p.Kill(); $script:p.WaitForExit() } }
 
-Begin 'sizes'; [S]::Sizes($h, 20); Alive 'the window goes through hundreds of sizes'; Finish
-Begin 'corner'; [S]::Corner($h, 10); "at the end $([S]::Text($h))"; Alive 'the corner is dragged in and out'; Finish
+foreach ($some in 3, 1000) {
+  Begin "sizes$some" $some; [S]::Sizes($h, 20); Alive "the window goes through hundreds of sizes, $some of each kind"; Finish
+  Begin "corner$some" $some; [S]::Corner($h, 10); "at the end $([S]::Text($h))"; Alive "the corner is dragged in and out, $some of each kind"; Finish
+}
 
-Begin 'right'
+Begin 'right' 1
 [S]::SetWindowPos($h, [IntPtr]::Zero, 100, 60, 700, 500, 0x14) | Out-Null; [S]::SetForegroundWindow($h) | Out-Null; Start-Sleep 1
-foreach ($by in 0, 3, 60) {
+foreach ($by in 0, 6, 60) {
   $before = [S]::Rect($h); [S]::Right(780, 540, $by); $after = [S]::Rect($h)
   "right button in a window, moved by ${by}: $($before.L),$($before.T) to $([S]::Text($h))"
   $far = if ($by -gt 10) { $by } else { 0 }
@@ -78,7 +86,7 @@ foreach ($by in 0, 6, 200) {
   Expect ($before -eq $after) 'a maximized window stays as it is'
   [S]::Move(300, 100); [S]::Button(2); [S]::Button(4); Start-Sleep 1
 }
-Alive 'after the right button'; Finish
+[S]::Right(500, 740, 0); Shot 'right'; Alive 'after the right button'; Finish
 
 if ($script:bad) { "$($script:bad) failed"; exit 1 }
 'All good'

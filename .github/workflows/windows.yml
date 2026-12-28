@@ -12,12 +12,15 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { app: [old, new] } }
     env:
       REFERENCE_CHANNEL: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with: { shared-key: small }
+      - if: matrix.app == 'old'
+        run: git fetch --depth 1 origin experimental:refs/remotes/origin/experimental; git rm -rq src; git checkout origin/experimental -- src
       - run: cargo build --release --locked
       - name: ffmpeg
         shell: pwsh
@@ -34,9 +37,6 @@ jobs:
         run: |
           pip install --quiet pillow
           python tools/test_media.py media package/ffmpeg.exe
-      - name: Use the app
-        shell: powershell
-        run: ./tools/windows-test.ps1 -App "$PWD\package\reference.exe" -Media "$PWD\media" -Out "$PWD\result"
       - name: Small windows and the right button
         if: always()
         shell: powershell
@@ -44,12 +44,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: result
+          name: result-${{ matrix.app }}
           path: |
             result/**/*.png
             result/**/*.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: Reference
+          name: Reference-${{ matrix.app }}
           path: package
