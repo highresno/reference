@@ -1,7 +1,7 @@
 //! `--check <folder>`: drive the app by itself, measure, take pictures and quit. For tests on machines without a person.
 
 use crate::app::App;
-use crate::board::{Item, MediaKind};
+use crate::board::{Item, ItemId, MediaKind};
 use crate::camera::View;
 use crate::keymap::Action;
 use crate::notes::Kind;
@@ -48,6 +48,10 @@ pub struct Bench {
     pub events: std::collections::VecDeque<Event>,
     /// Steps in each drawing before the board was saved.
     steps: Vec<usize>,
+    /// How far along the calendar is, the photo that is used in it and where that lies, and what the calendar said.
+    pub calendar: usize,
+    pub photo: Option<(ItemId, Pos2)>,
+    pub written: String,
 }
 
 impl Bench {
@@ -68,23 +72,30 @@ impl Bench {
             failed: false,
             events: Default::default(),
             steps: vec![],
+            calendar: 0,
+            photo: None,
+            written: String::new(),
         }
     }
     fn next(&mut self) {
         self.step += 1;
+        self.again();
+    }
+    /// The time of a step starts now.
+    pub fn again(&mut self) {
         self.since = Instant::now();
         self.gaps.clear();
     }
-    fn say(&mut self, text: String) {
+    pub fn say(&mut self, text: String) {
         println!("{text}");
         self.report.push(text);
         let _ = std::fs::write(self.out.join("report.txt"), self.report.join("\n"));
     }
-    fn expect(&mut self, ok: bool, what: &str) {
+    pub fn expect(&mut self, ok: bool, what: &str) {
         self.failed |= !ok;
         self.say(format!("{}  {what}", if ok { "ok    " } else { "FAILED" }));
     }
-    fn picture(&mut self, ctx: &egui::Context, name: &str) {
+    pub fn picture(&mut self, ctx: &egui::Context, name: &str) {
         let (to, done) = (self.out.join(format!("{name}.png")), self.pictures.clone());
         self.asked += 1;
         ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |i| {
@@ -92,12 +103,12 @@ impl Bench {
             done.fetch_add(1, Ordering::Relaxed);
         })));
     }
-    fn key(&mut self, key: Key, modifiers: Modifiers) {
+    pub fn key(&mut self, key: Key, modifiers: Modifiers) {
         for pressed in [true, false] {
             self.events.push_back(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
         }
     }
-    fn drag(&mut self, mut way: impl Iterator<Item = Pos2>, button: PointerButton, modifiers: Modifiers) {
+    pub fn drag(&mut self, mut way: impl Iterator<Item = Pos2>, button: PointerButton, modifiers: Modifiers) {
         let Some(mut pos) = way.next() else { return };
         self.events.push_back(Event::PointerMoved(pos));
         self.events.push_back(Event::PointerButton { pos, button, pressed: true, modifiers });
@@ -243,6 +254,11 @@ impl App {
                 b.expect(self.doc.board.items().iter().any(|i| i.stands_in().is_some()), "the pin stands in its picture");
                 b.picture(&self.ctx, "12-notes");
                 b.next();
+            }
+            8 if self.calendar_text().is_empty() || b.written.is_empty() => {
+                if self.check_calendar(&mut b, area, t) {
+                    b.again();
+                }
             }
             // scale everything at once
             8 => {
@@ -403,6 +419,7 @@ impl App {
                 b.expect(self.palettes() == [PALETTE], "and with its palette");
                 b.expect(self.lists().iter().any(|(name, l)| l.as_text(name) == WRITTEN), "and with its task list");
                 b.expect(self.notes() == NOTES && self.doc.board.items().iter().any(|i| i.stands_in().is_some()), "and with its notes, the pin in its picture");
+                b.expect(self.calendar_text() == b.written, "and with its calendar");
                 b.expect(self.drawn_steps() == b.steps && b.steps.iter().sum::<usize>() == 5, &format!("and with every step of its drawings: {:?}", self.drawn_steps()));
                 b.say(format!("opened and drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
                 self.run(Action::Theme, area);

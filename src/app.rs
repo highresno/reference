@@ -237,8 +237,12 @@ impl App {
             _ => {}
         }
         self.canvas.tasks.let_go();
+        let day = self.canvas.calendars.let_go();
         let to = self.canvas.drop_to.take();
         if keep {
+            if let Some(day) = day {
+                self.drop_on_day(day);
+            }
             if let Some(to) = to {
                 let units = self.doc.board.selected_units();
                 self.doc.board.send(&units, to, None);
@@ -338,7 +342,9 @@ impl App {
         match a {
             Action::AddTask if self.chosen_note().is_some() => true,
             Action::WriteNote => self.chosen_note().is_some(),
-            Action::AddTask | Action::HideDone | Action::ClearDone => self.chosen_list().is_some(),
+            Action::AddTask => self.chosen_list().or(self.chosen_calendar()).is_some(),
+            Action::HideDone | Action::ClearDone => self.chosen_list().is_some(),
+            Action::Today => self.chosen_calendar().is_some(),
             _ => !crate::keymap::command(a).selection || !self.doc.board.selection.is_empty(),
         }
     }
@@ -358,6 +364,9 @@ impl App {
         }
         if !matches!(a, Save | AddTask | TaskAbout | Rename) {
             self.finish_tasks();
+        }
+        if a != Save {
+            self.finish_event();
         }
         if self.pen_runs(a) {
             return;
@@ -529,6 +538,8 @@ impl App {
                 [] => self.say("Nothing is drawn on it"),
                 _ => self.say("Select one drawing"),
             },
+            AddCalendar | EventAbout | WriteEvent | RemoveEvent | Today => self.run_calendar(a, area),
+            AddTask | GoToPicture | UnlinkPicture if self.chosen_calendar().is_some() => self.run_calendar(a, area),
             AddTaskList | AddTask | TaskAbout | TickTask | GoToPicture | UnlinkPicture | RemoveTask | HideDone | ClearDone => self.run_task(a, area),
             PickColors => self.start_dropper(),
             RemoveColor => self.remove_colour(),
@@ -543,6 +554,8 @@ impl App {
                     self.write_task(area, list, crate::tasks::NAME, crate::tasks::Caret::End);
                 } else if let Some(note) = self.chosen_note() {
                     self.write_note(area, note, crate::tasks::Caret::End);
+                } else if let Some(calendar) = self.chosen_calendar() {
+                    self.write_event(area, calendar, crate::calendar::NAME, crate::tasks::Caret::End);
                 } else {
                     let one = self.doc.board.selected().next().map(|i| i.name.clone()).unwrap_or_default();
                     self.chrome.ask_name(one);
@@ -777,7 +790,7 @@ impl App {
                     let modal = t.modal;
                     self.settle_gesture(!modal);
                 }
-                Gesture::Pick(_) => self.settle_gesture(false),
+                Gesture::Pick(_) | Gesture::Event => self.settle_gesture(false),
                 // a new palette waits on the pointer
                 Gesture::None | Gesture::Crop { .. } | Gesture::Carry { .. } => {}
                 _ => {

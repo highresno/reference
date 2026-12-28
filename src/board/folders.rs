@@ -756,15 +756,13 @@ impl Board {
             there.insert(i.id, id);
             i.id = id;
         }
-        // tasks and pins are about the copy of their picture, when that came along
+        // tasks, events and pins are about the copy of their picture, when that came along
         for i in &mut items {
             if let super::Content::Pin(p) = &mut i.content {
                 p.on = there.get(&p.on).copied().unwrap_or(if same { p.on } else { 0 });
             }
-            if let super::Content::Tasks(l) = &mut i.content {
-                for link in l.tasks.iter_mut().filter_map(|t| t.picture.as_mut()) {
-                    link.item = there.get(&link.item).copied().unwrap_or(link.item);
-                }
+            for link in i.links_mut() {
+                link.item = there.get(&link.item).copied().unwrap_or(link.item);
             }
         }
         self.copy_inks(&mut items);

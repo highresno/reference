@@ -1,11 +1,23 @@
-//! Task lists on the board: changing one, and the height they get from what is in them.
+//! Task lists and calendars on the board: changing one, and the height they get from what is in them.
 
 use super::*;
-use crate::tasks::Tasks;
+use crate::calendar::Calendar;
+use crate::tasks::{Link, Tasks};
 
 impl Item {
     pub fn list(&self) -> Option<&Tasks> {
         if let Content::Tasks(l) = &self.content { Some(l) } else { None }
+    }
+    pub fn calendar(&self) -> Option<&Calendar> {
+        if let Content::Calendar(c) = &self.content { Some(c) } else { None }
+    }
+    /// The pictures that something in it is about.
+    pub fn links_mut(&mut self) -> Vec<&mut Link> {
+        match &mut self.content {
+            Content::Tasks(l) => l.tasks.iter_mut().filter_map(|t| t.picture.as_mut()).collect(),
+            Content::Calendar(c) => c.entries.iter_mut().filter_map(|e| e.picture.as_mut()).collect(),
+            _ => vec![],
+        }
     }
     /// The same place and size, but for how high it is.
     pub fn lies_as(&self, o: &Self) -> bool {
@@ -14,7 +26,11 @@ impl Item {
     }
     /// What it is called where it can't be seen.
     pub fn title(&self) -> &str {
-        if self.name.is_empty() && self.list().is_some() { crate::tasks::NAMELESS } else { &self.name }
+        match &self.content {
+            Content::Tasks(_) if self.name.is_empty() => crate::tasks::NAMELESS,
+            Content::Calendar(_) if self.name.is_empty() => crate::calendar::NAMELESS,
+            _ => &self.name,
+        }
     }
 }
 
@@ -33,13 +49,17 @@ impl Board {
         self.selection = selection.into_iter().filter(|i| self.index(*i).is_some()).collect();
     }
     pub fn edit_list<R>(&mut self, id: ItemId, change: impl FnOnce(&mut Tasks) -> R) -> Option<R> {
+        self.edit_card(id, |c| if let Content::Tasks(l) = c { Some(change(l)) } else { None })
+    }
+    pub fn edit_calendar<R>(&mut self, id: ItemId, change: impl FnOnce(&mut Calendar) -> R) -> Option<R> {
+        self.edit_card(id, |c| if let Content::Calendar(l) = c { Some(change(l)) } else { None })
+    }
+    fn edit_card<R>(&mut self, id: ItemId, change: impl FnOnce(&mut Content) -> Option<R>) -> Option<R> {
         let mut change = Some(change);
         let mut out = None;
         self.edit_items(&[id].into(), |i| {
-            if let Content::Tasks(l) = &mut i.content
-                && let Some(change) = change.take()
-            {
-                out = Some(change(l));
+            if let Some(change) = change.take() {
+                out = change(&mut i.content);
             }
         });
         out

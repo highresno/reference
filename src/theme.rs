@@ -28,6 +28,9 @@ pub struct Tokens {
     pub papers: [Color32; 5],
     /// Behind see-through pictures that would not stand out from the board.
     pub plate: Color32,
+    /// An event in a calendar.
+    pub event: Color32,
+    pub on_event: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -53,6 +56,8 @@ pub const DARK: Tokens = Tokens {
     dim: Color32::from_rgba_premultiplied(0, 0, 0, 150),
     papers: [hex(0xE6D389), hex(0xE5ABA2), hex(0xA5CAA2), hex(0x9FC0E4), hex(0xBFB0F0)],
     plate: hex(0xD9D9DF),
+    event: hex(0x5C5380),
+    on_event: hex(0xF2EFFC),
 };
 pub const LIGHT: Tokens = Tokens {
     dark: false,
@@ -73,6 +78,8 @@ pub const LIGHT: Tokens = Tokens {
     dim: Color32::from_rgba_premultiplied(0, 0, 0, 110),
     papers: [hex(0xF8E8A4), hex(0xF7CAC2), hex(0xC6E4C2), hex(0xC2DAF5), hex(0xD9CFF8)],
     plate: hex(0x3A3A42),
+    event: hex(0xDCD6F3),
+    on_event: hex(0x2A2146),
 };
 
 pub const TEXT_SM: f32 = 12.0;
@@ -83,6 +90,9 @@ pub const CONTROL: f32 = 28.0;
 pub const BAR: f32 = 36.0;
 /// The media panel, until the user drags it.
 pub const PANEL: f32 = 248.0;
+/// Behind figures on a photo, and the figures.
+pub const PHOTO_PLATE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 150);
+pub const ON_PHOTO: Color32 = Color32::from_rgb(0xF4, 0xF4, 0xF7);
 /// What is written on a sticky, whatever its paper.
 pub const ON_PAPER: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x20);
 pub const RADIUS: f32 = 3.0;
@@ -152,6 +162,7 @@ pub mod icon {
     pub const SPOT: char = '\u{e026}';
     pub const TASKS: char = '\u{e027}';
     pub const PALETTE: char = '\u{e028}';
+    pub const CALENDAR: char = '\u{e029}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {

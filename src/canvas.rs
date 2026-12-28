@@ -36,6 +36,8 @@ pub enum Gesture {
         grip: Option<Grip>,
         /// What it went down on in a task list.
         task: Option<(ItemId, Spot)>,
+        /// And in a calendar.
+        event: Option<(ItemId, crate::calendar::Spot)>,
         add: bool,
     },
     Box {
@@ -71,6 +73,8 @@ pub enum Gesture {
     },
     /// A task is dragged by its dots: `tasks::Hand` knows which.
     Task,
+    /// An event is dragged to another day: `calendar::Hand` knows which.
+    Event,
     /// Right button: a click is the menu, a drag moves the window.
     Right(WindowDrag),
 }
@@ -139,6 +143,7 @@ pub struct Canvas {
     /// The colour the menu was opened on.
     pub menu_colour: Option<(ItemId, usize)>,
     pub tasks: crate::tasks::Hand,
+    pub calendars: crate::calendar::Hand,
 }
 
 impl Canvas {
@@ -189,6 +194,7 @@ impl App {
         let over = over && !self.chrome.modal();
         self.take_edge();
         self.write_keys(area);
+        self.event_keys(area);
         self.keys(area);
         self.wheel(area, over);
         if self.pen.up() && matches!(self.canvas.gesture, Gesture::None) {
@@ -199,25 +205,28 @@ impl App {
         }
         self.watch_inside(area);
         self.watch_colours(area, over && !self.pen.up());
+        self.watch_calendars(area, over && !self.pen.up());
         self.watch_tasks(area, over && !self.pen.up());
         self.watch_notes(area, over && !self.pen.up());
         self.draw(ui, area, over);
         self.note_editor(area);
         self.task_editor(area);
+        self.event_editor(area);
     }
-    /// The right button is for the menu also on the text that is written in a task list.
+    /// The right button is for the menu also on the text that is written on a card.
     fn menu_on_text(&self, area: Rect) -> bool {
         let right = self.ctx.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released());
         right && self.ctx.pointer_latest_pos().is_some_and(|p| area.contains(p) && self.over_text(p))
     }
 
-    /// The pointer is on the text field of a list or a note.
+    /// The pointer is on the text field of a list, a note or a calendar.
     fn over_text(&self, p: Pos2) -> bool {
-        self.over_task_text(p) || self.over_note_text(p)
+        self.over_task_text(p) || self.over_note_text(p) || self.over_event_text(p)
     }
-    /// The list or the note that is written in.
+    /// The list, the note or the calendar that is written in.
     pub fn written_in(&self) -> Option<ItemId> {
-        self.canvas.tasks.writing.as_ref().map(|w| w.list).or(self.canvas.note.as_ref().map(|n| n.id))
+        let c = &self.canvas;
+        c.tasks.writing.as_ref().map(|w| w.list).or(c.note.as_ref().map(|n| n.id)).or(c.calendars.writing.as_ref().map(|w| w.calendar))
     }
 
     // ---------- keys ----------
@@ -273,7 +282,7 @@ impl App {
                     self.write_note_later(events);
                     return;
                 }
-                if self.canvas.tasks.writing.is_some() {
+                if self.written_in().is_some() {
                     // a fast hand wrote on before the frame was drawn
                     self.write_later(events);
                     return;
@@ -336,7 +345,7 @@ impl App {
                 self.settle_gesture(false);
                 true
             }
-            Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task if matches!(key, Key::Escape | Key::X | Key::Delete) => {
+            Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task | Gesture::Event if matches!(key, Key::Escape | Key::X | Key::Delete) => {
                 self.settle_gesture(false);
                 true
             }
@@ -439,8 +448,10 @@ impl App {
         self.canvas.hover = if over { self.under(area, p) } else { None };
 
         // panning works in the middle of everything
-        let in_hand =
-            matches!(self.canvas.gesture, Gesture::Transform(_) | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task);
+        let in_hand = matches!(
+            self.canvas.gesture,
+            Gesture::Transform(_) | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task | Gesture::Event
+        );
         if over && middle && !in_hand {
             self.canvas.gesture = if held.ctrl { Gesture::ZoomDrag { at: p, y: p.y - p.x, zoom: self.view.now.zoom } } else { Gesture::Pan };
             return;
@@ -514,6 +525,13 @@ impl App {
                 self.canvas.drop_to = at.filter(|_| aims).and_then(|at| self.path_at(p).or_else(|| self.doc.board.folder_at(at)));
                 self.canvas.guides = o.guides;
                 self.canvas.label = Some(o.label);
+                self.canvas.calendars.forget_day();
+                if aims && self.canvas.drop_to.is_none() && self.aim_day(area, p, &t) {
+                    // they show on the day and stay where they are
+                    self.doc.board.put(&t.start.iter().map(|(id, i)| (*id, (**i).clone())).collect());
+                    self.canvas.guides.clear();
+                    self.canvas.label = None;
+                }
                 let done = if t.modal { left } else { left_up || !down };
                 let dragged = !t.modal && t.kind == Kind::Move;
                 self.canvas.gesture = Gesture::Transform(t);
@@ -521,7 +539,7 @@ impl App {
                     self.settle_carried(area);
                     self.settle_gesture(true);
                 } else {
-                    let aimed = self.canvas.drop_to.is_some();
+                    let aimed = self.canvas.drop_to.is_some() || self.canvas.calendars.aims_at_day();
                     self.watch_edge(area, p, dragged && !aimed);
                 }
             }
@@ -574,6 +592,18 @@ impl App {
                     self.canvas.gesture = Gesture::Task;
                 }
             }
+            Gesture::Event => {
+                if right {
+                    self.settle_gesture(false);
+                    return;
+                }
+                self.aim_event(area, p);
+                if left_up || !down {
+                    self.drop_event();
+                } else {
+                    self.canvas.gesture = Gesture::Event;
+                }
+            }
             Gesture::Scrub { hash, was_playing } => {
                 self.scrub_to(area, &hash, p);
                 if left_up || !down {
@@ -596,11 +626,17 @@ impl App {
                     self.canvas.gesture = Gesture::Box { from, before };
                 }
             }
-            Gesture::Press { at, item, grip, task, add } => {
+            Gesture::Press { at, item, grip, task, event, add } => {
                 if left_up || !down {
                     if !add
                         && let Some(task) = task
                         && self.click_task(area, task, at)
+                    {
+                        return;
+                    }
+                    if !add
+                        && let Some(event) = event
+                        && self.click_event(area, event, at)
                     {
                         return;
                     }
@@ -621,7 +657,7 @@ impl App {
                     }
                 } else if (p - at).length() > DRAG_START {
                     let from = self.view.to_board(area, at);
-                    if grip.is_none() && !add && task.is_some_and(|t| self.lift_task(t)) {
+                    if grip.is_none() && !add && (task.is_some_and(|t| self.lift_task(t)) || event.is_some_and(|e| self.lift_event(area, e, at))) {
                         return;
                     }
                     // what is written until now stays, also when the move is given up
@@ -652,7 +688,7 @@ impl App {
                         self.canvas.gesture = Gesture::Box { from, before: if add { self.doc.board.selection.clone() } else { HashSet::new() } };
                     }
                 } else {
-                    self.canvas.gesture = Gesture::Press { at, item, grip, task, add };
+                    self.canvas.gesture = Gesture::Press { at, item, grip, task, event, add };
                 }
             }
             Gesture::Right(mut d) => {
@@ -669,8 +705,10 @@ impl App {
                             self.finish_tasks();
                             self.finish_note();
                         }
+                        self.finish_event();
                         self.canvas.menu_colour = self.colour_under(area, p);
                         self.menu_on_task(area, p);
+                        self.menu_on_event(area, p);
                         self.chrome.open_menu(p);
                     }
                 } else if down {
@@ -681,8 +719,7 @@ impl App {
             Gesture::None => {
                 if !over {
                     if left && !self.chrome.modal() && !self.over_text(p) && !self.over_papers(p) {
-                        self.finish_tasks();
-                        self.finish_note();
+                        self.finish_writing();
                     }
                     return;
                 }
@@ -698,6 +735,15 @@ impl App {
                     return;
                 }
                 // the writing ends with this, and then things may lie elsewhere
+                use crate::calendar::Spot as Place;
+                let wrote = self.canvas.calendars.writing.as_ref().map(|w| w.calendar).filter(|_| left);
+                let again = wrote.is_some_and(|id| self.blank_day(id).is_some_and(|d| self.event_spot(area, p) == Some((id, Place::Day(d)))));
+                if left && !again {
+                    self.finish_event();
+                }
+                // beside what was written, that is all a click does
+                let done = |id: ItemId, s: Place| wrote == Some(id) && matches!(s, Place::Day(_));
+                let event = self.event_spot(area, p).map(|(id, s)| (id, if done(id, s) { Place::Done } else { s }));
                 let (task, grip) = (self.task_spot(area, p), self.grip(area, p));
                 if left && !self.canvas.hover.is_some_and(|u| self.writes_in(u.id())) && grip.is_none_or(|_| self.chosen_list().is_none() && self.chosen_note().is_none()) {
                     self.finish_tasks();
@@ -718,7 +764,7 @@ impl App {
                     self.canvas.gesture = Gesture::Scrub { hash, was_playing };
                     return;
                 }
-                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, grip, task, add: held.ctrl };
+                self.canvas.gesture = Gesture::Press { at: p, item: self.canvas.hover, grip, task, event, add: held.ctrl };
             }
         }
     }
@@ -800,8 +846,8 @@ impl App {
         Handles { middle: self.view.to_screen(area, frame.middle), half: frame.half * self.view.now.zoom, ..frame }
     }
     pub fn grip(&self, area: Rect, p: Pos2) -> Option<Grip> {
-        // what can be pressed in a task list goes before the frame around it
-        if self.task_spot(area, p).is_some_and(|s| s.1.control()) {
+        // what can be pressed on a card goes before the frame around it
+        if self.task_spot(area, p).is_some_and(|s| s.1.control()) || self.event_spot(area, p).is_some_and(|s| s.1.control()) {
             return None;
         }
         self.on_screen(area, self.selection_frame()?).grip(p, self.selection_turns())

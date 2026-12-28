@@ -4,6 +4,7 @@
 mod app;
 mod bench;
 mod board;
+mod calendar;
 mod camera;
 mod canvas;
 mod chrome;

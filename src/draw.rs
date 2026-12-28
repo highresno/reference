@@ -61,6 +61,7 @@ impl App {
         }
         self.draw_pins(&painter, area, t);
         self.draw_lifted(&painter, area, t);
+        self.draw_day_aim(&painter, f);
         self.draw_edge(&painter, area, t);
         self.draw_dropper(&painter, area, t);
     }
@@ -207,6 +208,7 @@ impl App {
             if still
                 && over
                 && !self.canvas.tasks.on_control()
+                && !self.canvas.calendars.on_control()
                 && let (Some(f), Some(p)) = (frame, self.ctx.pointer_latest_pos())
             {
                 f.draw_points(painter, p, self.selection_turns(), t);

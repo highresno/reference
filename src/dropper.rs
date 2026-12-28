@@ -196,7 +196,7 @@ impl App {
     }
     /// There is something on the board to pick a colour from.
     pub fn can_pick(&self) -> bool {
-        self.doc.board.items().iter().any(|i| i.note().is_none() && i.list().is_none() && self.shown(i.id))
+        self.doc.board.items().iter().any(|i| i.note().is_none() && i.list().is_none() && i.calendar().is_none() && self.shown(i.id))
     }
     pub fn new_dropper(&self) -> Box<Dropper> {
         Box::new(Dropper {

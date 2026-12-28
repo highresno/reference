@@ -1,14 +1,14 @@
 //! How a task list looks: where everything is on the card, and drawing it. Far away it is only its name and how far
 //! along it is.
 
-use super::{Link, NAME, NAMELESS, Task, TaskId, Tasks};
+use super::{Link, NAME, NAMELESS, TaskId, Tasks};
 use crate::app::App;
 use crate::board::Item;
 use crate::folderview::{Frame, faded};
 use crate::letters::{BODY, Face, Letters, Words};
 use crate::palette::rounded;
 use crate::theme::{self, icon};
-use egui::{Align2, Color32, Id, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Id, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
 // units of the card, before scaling
 pub const WIDE: f32 = 300.0;
@@ -249,7 +249,9 @@ impl App {
             }
             if let Some(at) = r.picture {
                 let edge = if chosen && here == Some(Spot::Picture(r.id)) { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.border) };
-                self.draw_small_picture(&p, f, face, at, task, edge);
+                if let Some(link) = &task.picture {
+                    self.draw_small_picture(&p, f, face, at, link, theme::RADIUS - 1.0, edge);
+                }
             }
         }
         let middle = card.foot.center().y;
@@ -257,8 +259,7 @@ impl App {
         let pointed = pointed.filter(|_| chosen);
         if chosen {
             let colour = if pointed == Some(Spot::Add) { t.text } else { t.muted };
-            let at = face.at(pos2(DOTS + TICK.x / 2.0, middle));
-            painter.add(plus(painter, at, face, colour));
+            face.sign(painter, pos2(DOTS + TICK.x / 2.0, middle), icon::PLUS, theme::ICON, colour);
             face.write(painter, pos2(DOTS + TICK.x + TICK_GAP, text_top), ADD_TASK, TASK, colour, false);
         }
         if let Some(r) = card.hidden {
@@ -290,12 +291,13 @@ impl App {
     }
 
     /// The middle of the picture, as much of it as there is room for.
-    fn draw_small_picture(&mut self, painter: &Painter, f: Frame<'_>, face: Face, at: Rect, task: &Task, edge: Stroke) {
-        let Some(item) = self.picture_of(task.picture.as_ref()).cloned() else { return };
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_small_picture(&mut self, painter: &Painter, f: Frame<'_>, face: Face, at: Rect, link: &Link, radius: f32, edge: Stroke) {
+        let Some(item) = self.picture_of(Some(link)).cloned() else { return };
         let Some(m) = self.doc.media(&item) else { return };
         let pixels = at.width() * face.k * self.ctx.pixels_per_point() * 2.0;
         let texture = if m.kind == crate::board::MediaKind::File { None } else { self.doc.pictures.get(&m, pixels, 0.0) };
-        face.fill(painter, at, theme::RADIUS - 1.0, f.t.raised, edge);
+        face.fill(painter, at, radius, f.t.raised, edge);
         let Some(texture) = texture else { return };
         let c = item.crop;
         let seen = vec2(m.width * (c[2] - c[0]), m.height * (c[3] - c[1])).max(Vec2::splat(1e-3));
@@ -307,14 +309,14 @@ impl App {
             pos2(c[0] + (c[2] - c[0]) * (0.5 + v.x), c[1] + (c[3] - c[1]) * (0.5 + v.y))
         };
         let mut mesh = Mesh::with_texture(texture);
-        for p in rounded(at, [theme::RADIUS - 1.0; 4]) {
+        for p in rounded(at, [radius; 4]) {
             mesh.vertices.push(egui::epaint::Vertex { pos: face.at(p), uv: uv(p), color: Color32::WHITE });
         }
         for n in 2..mesh.vertices.len() as u32 {
             mesh.indices.extend([0, n - 1, n]);
         }
         painter.add(Shape::mesh(mesh));
-        painter.add(Shape::closed_line(face.block(at, theme::RADIUS - 1.0), edge));
+        painter.add(Shape::closed_line(face.block(at, radius), edge));
     }
 }
 
@@ -326,13 +328,6 @@ fn count_text(list: &Tasks) -> String {
 }
 fn hidden_text(n: usize) -> String {
     format!("{n} hidden")
-}
-
-fn plus(painter: &Painter, at: Pos2, face: Face, colour: Color32) -> Shape {
-    let size = (16.0 * face.k).clamp(4.0, 96.0);
-    let galley = painter.layout_no_wrap(icon::PLUS.into(), theme::icon_font(size), colour);
-    let shape = egui::epaint::TextShape::new(at - galley.size() / 2.0, galley, colour).with_angle_and_anchor(face.rot.to_radians(), Align2::CENTER_CENTER);
-    Shape::Text(shape)
 }
 
 fn draw_dots(painter: &Painter, face: Face, middle: Pos2, colour: Color32) {

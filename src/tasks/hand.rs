@@ -89,9 +89,13 @@ impl App {
         here && board.is_selected(id) && (board.selection.len() == 1 || board.with_group([id].into()) == board.selection)
     }
     pub fn chosen_list(&self) -> Option<ItemId> {
-        let mut lists = self.doc.board.selected().filter(|i| i.list().is_some());
-        let one = lists.next()?.id;
-        (lists.next().is_none() && self.chosen(one)).then_some(one)
+        self.chosen_card(|i| i.list().is_some())
+    }
+    /// The only one of its kind that is selected.
+    pub fn chosen_card(&self, kind: impl Fn(&Item) -> bool) -> Option<ItemId> {
+        let mut cards = self.doc.board.selected().filter(|i| kind(i));
+        let one = cards.next()?.id;
+        (cards.next().is_none() && self.chosen(one)).then_some(one)
     }
     /// What lies there on a list, and the list. Far away a list is only a thing on the board.
     fn list_at(&self, area: Rect, p: Pos2) -> Option<(&Item, Card, Pos2)> {
@@ -108,9 +112,9 @@ impl App {
         let usable = matches!(spot, Spot::Tick(_)) || self.chosen(item.id);
         Some((item.id, if usable { spot } else { Spot::Card }))
     }
-    /// The list that is written in lies upright, whatever its frame is.
+    /// The card that is written in lies upright, whatever its frame is.
     pub fn writes_at(&self, area: Rect, p: Pos2) -> Option<ItemId> {
-        let item = self.doc.board.get(self.canvas.tasks.writing.as_ref()?.list)?;
+        let item = self.doc.board.get(self.written_in()?)?;
         let at = self.face(area, item).on_card(p);
         Rect::from_min_size(Pos2::ZERO, vec2(item.w, item.h)).contains(at).then_some(item.id)
     }
@@ -159,8 +163,8 @@ impl App {
             if self.canvas.tasks.measured.0.get(&item.id).is_some_and(|m| Arc::ptr_eq(m, &item)) {
                 continue;
             }
-            let size = item.list().map(|l| self.card(&item, l).size).or_else(|| self.look(&item).map(|l| l.size));
-            let Some(size) = size else { continue };
+            let Some(size) = self.card_size(&item) else { continue };
+            let follow = follow && (item.calendar().is_none() || self.canvas.calendars.same_page(item.id));
             if (size - vec2(item.w, item.h)).abs().max_elem() > 0.5 {
                 self.doc.board.fit_size(item.id, size, follow, self.writes_in(item.id));
             }
@@ -168,12 +172,21 @@ impl App {
                 self.canvas.tasks.measured.0.insert(item.id, now.clone());
             }
         }
-        // a board that was made by an older version is not changed because the letters are others now
+        // a board that was made by an older version is not changed because the letters are others now, and looking at
+        // another month is nothing to save
         if saved {
             self.doc.saved = self.doc.board.revision;
         }
     }
 
+    /// How large a card is, from what is in it. None = that is up to the owner.
+    pub fn card_size(&self, item: &Item) -> Option<egui::Vec2> {
+        match &item.content {
+            Content::Tasks(l) => Some(self.card(item, l).size),
+            Content::Calendar(c) => Some(self.month_card(item, c).size),
+            _ => self.look(item).map(|l| l.size),
+        }
+    }
     /// While one is made wider nothing makes room for it. That happens when it is let go.
     pub fn lists_changed_width(&mut self, t: &crate::transform::Transform) {
         for i in t.start.values().filter(|i| i.grows()) {
@@ -194,7 +207,7 @@ impl App {
             Spot::Name => self.write_task(area, id, NAME, Caret::Point(p)),
             Spot::Add => self.add_task(area, id, None),
             Spot::Hidden => self.hide_done(id),
-            Spot::Picture(t) => self.go_to_picture(area, id, t),
+            Spot::Picture(t) => self.go_to_picture_of(area, id, t),
             Spot::Dots(_) => {}
             Spot::Card => return false,
         }
@@ -247,10 +260,8 @@ impl App {
     /// What is dragged, at the pointer, and the picture it is about to be linked to.
     pub fn draw_lifted(&self, painter: &Painter, area: Rect, t: &Tokens) {
         let hand = &self.canvas.tasks;
-        if let Some(i) = hand.aim.filter(|i| self.doc.board.canvas_of(*i) == self.doc.board.at()).and_then(|i| self.doc.board.get(i)) {
-            let c = i.corners().map(|c| self.view.to_screen(area, c));
-            painter.add(egui::Shape::closed_line(c.to_vec(), Stroke::new(4.0, t.halo)));
-            painter.add(egui::Shape::closed_line(c.to_vec(), Stroke::new(2.0, t.accent)));
+        if let Some(i) = hand.aim {
+            self.draw_aim(painter, area, t, i);
         }
         let Some(task) = hand.lifted.and_then(|(list, task)| self.doc.board.get(list)?.list()?.get(task)) else { return };
         let Some(p) = self.canvas.pointer() else { return };
@@ -259,6 +270,14 @@ impl App {
         painter.rect(r, theme::RADIUS_POPOVER, t.menu, Stroke::new(1.0, t.border), StrokeKind::Inside);
         painter.galley(r.min + vec2(10.0, 5.0), g, t.text);
     }
+    /// A picture that something is linked to, or is about to be.
+    pub fn draw_aim(&self, painter: &Painter, area: Rect, t: &Tokens, picture: ItemId) {
+        if let Some(i) = Some(picture).filter(|i| self.doc.board.canvas_of(*i) == self.doc.board.at()).and_then(|i| self.doc.board.get(i)) {
+            let c = i.corners().map(|c| self.view.to_screen(area, c));
+            painter.add(egui::Shape::closed_line(c.to_vec(), Stroke::new(4.0, t.halo)));
+            painter.add(egui::Shape::closed_line(c.to_vec(), Stroke::new(2.0, t.accent)));
+        }
+    }
 
     // ---------- what can be done ----------
 
@@ -266,7 +285,7 @@ impl App {
         let link = self.doc.board.get(list)?.list()?.get(task)?.picture.as_ref();
         self.picture_of(link).map(|i| (i.id, i.name.clone()))
     }
-    fn link_to(&self, picture: ItemId) -> Option<Link> {
+    pub fn link_to(&self, picture: ItemId) -> Option<Link> {
         Some(Link { item: picture, hash: self.doc.board.get(picture)?.media()?.into() })
     }
     pub fn tick(&mut self, list: ItemId, task: TaskId) {
@@ -279,15 +298,18 @@ impl App {
         self.canvas.tasks.linger.extend(changed.into_iter().flatten().map(|t| ((list, t), until)));
         self.canvas.tasks.used(list);
     }
-    /// A list with its corner there, as large on the screen as any other.
+    /// A list with its corner there.
     pub fn new_list(&mut self, at: Pos2, tasks: Tasks) -> Item {
+        self.new_card(at, Content::Tasks(tasks), WIDE)
+    }
+    /// As large on the screen as any other.
+    pub fn new_card(&mut self, at: Pos2, content: Content, wide: f32) -> Item {
         let k = 1.0 / self.view.target().zoom.max(1e-4);
         let group = self.doc.board.at();
         let id = self.doc.board.new_id();
-        let content = Content::Tasks(tasks);
         let mut item =
-            Item { id, content, name: String::new(), x: 0.0, y: 0.0, w: WIDE, h: 1.0, sx: k, sy: k, rot: 0.0, crop: FULL_CROP, group, tie: 0, ink: 0, ink_hidden: false };
-        item.h = item.list().map_or(item.h, |l| self.card(&item, l).size.y);
+            Item { id, content, name: String::new(), x: 0.0, y: 0.0, w: wide, h: 1.0, sx: k, sy: k, rot: 0.0, crop: FULL_CROP, group, tie: 0, ink: 0, ink_hidden: false };
+        item.h = self.card_size(&item).map_or(item.h, |s| s.y);
         item.set_centre(at + item.half());
         item
     }
@@ -330,19 +352,26 @@ impl App {
     fn task_about(&mut self, area: Rect) {
         let Some(picture) = self.doc.board.selected().find(|i| i.media().is_some()).cloned() else { return };
         let link = self.link_to(picture.id);
-        let here = |i: &&Arc<Item>| i.list().is_some() && self.shown(i.id);
-        let lists: Vec<(ItemId, f32)> = self.doc.board.items_here().filter(here).map(|i| (i.id, (i.centre() - picture.centre()).length())).collect();
-        let last = self.canvas.tasks.lately.filter(|l| lists.iter().any(|i| i.0 == *l));
-        let nearest = lists.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|l| l.0);
-        let list = last.or(nearest).unwrap_or_else(|| {
+        let list = self.nearest(&picture, self.canvas.tasks.lately, |i| i.list().is_some()).unwrap_or_else(|| {
             let b = picture.bounds();
             self.add_list(area, pos2(b.max.x + GAP, b.min.y))
         });
         self.add_task(area, list, link);
     }
-    fn go_to_picture(&mut self, area: Rect, list: ItemId, task: TaskId) {
-        let Some((id, _)) = self.link(list, task) else { return };
-        self.finish_tasks();
+    /// The one that was used last, or else the one of this kind that is nearest to the picture.
+    pub fn nearest(&self, picture: &Item, last: Option<ItemId>, kind: impl Fn(&Item) -> bool) -> Option<ItemId> {
+        let here: Vec<&Arc<Item>> = self.doc.board.items_here().filter(|i| kind(i) && self.shown(i.id)).collect();
+        let far = |i: &Item| (i.centre() - picture.centre()).length();
+        let nearest = here.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map(|i| i.id);
+        last.filter(|l| here.iter().any(|i| i.id == *l)).or(nearest)
+    }
+    fn go_to_picture_of(&mut self, area: Rect, list: ItemId, task: TaskId) {
+        if let Some((id, _)) = self.link(list, task) {
+            self.go_to_picture(area, id);
+        }
+    }
+    pub fn go_to_picture(&mut self, area: Rect, id: ItemId) {
+        self.finish_writing();
         self.go_to(area, id);
         self.doc.board.select(Some(id), false);
         self.focus(area, false);
@@ -391,7 +420,7 @@ impl App {
         };
         match a {
             Action::TickTask => self.tick(list, task),
-            Action::GoToPicture => self.go_to_picture(area, list, task),
+            Action::GoToPicture => self.go_to_picture_of(area, list, task),
             Action::UnlinkPicture => {
                 self.doc.board.edit_list(list, |l| {
                     if let Some(t) = l.get_mut(task) {

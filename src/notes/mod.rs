@@ -100,14 +100,14 @@ impl Item {
             Content::Sticky(_) => Some(Kind::Sticky),
             Content::Text(_) => Some(Kind::Text),
             Content::Pin(_) => Some(Kind::Pin),
-            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) => None,
+            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) => None,
         }
     }
     /// What is written in a note.
     pub fn words(&self) -> Option<&str> {
         match &self.content {
             Content::Note(text) | Content::Sticky(Sticky { text, .. }) | Content::Text(Text { text, .. }) | Content::Pin(Pin { text, .. }) => Some(text),
-            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) => None,
+            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) => None,
         }
     }
     pub fn write(&mut self, new: String) {
@@ -124,7 +124,7 @@ impl Item {
     }
     /// It is as high as what is in it, and what lies right below makes room.
     pub fn grows(&self) -> bool {
-        self.list().is_some() || self.note() == Some(Kind::Card)
+        self.list().is_some() || self.calendar().is_some() || self.note() == Some(Kind::Card)
     }
     /// How many times as wide or high it can become when its shape is changed and the letters are not. None: it can't.
     pub fn reshapes(&self, axis: Axis) -> Option<RangeInclusive<f32>> {
@@ -134,6 +134,7 @@ impl Item {
             (Some(Kind::Sticky), Axis::X) => (self.w, look::LEAST_PAPER, look::MOST_WIDE),
             (Some(Kind::Sticky), Axis::Y) => (self.h, look::LEAST_PAPER, look::MOST_WIDE),
             _ if self.list().is_some() && axis == Axis::X => return Some(crate::tasks::widening(self.w)),
+            _ if self.calendar().is_some() && axis == Axis::X => (self.w, crate::calendar::LEAST_WIDE, crate::calendar::MOST_WIDE),
             _ => return None,
         };
         Some(least.min(size) / size..=most.max(size) / size)

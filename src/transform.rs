@@ -319,12 +319,12 @@ impl Transform {
     }
 }
 
-/// Lists and notes are not stretched like a picture: the paper gets this much larger, as far as it can, and the letters
+/// Lists, calendars and notes are not stretched like a picture: the paper gets this much larger, as far as it can, and the letters
 /// stay as they are.
 fn reshape(n: &mut Item, before: &Item, axis: Axis, by: f32) {
     if let Some(room) = before.reshapes(axis) {
         n.reshape(before, axis, by.clamp(*room.start(), *room.end()));
-    } else if before.list().is_some() || before.note().is_some() {
+    } else if before.grows() || before.note().is_some() {
         (n.sx, n.sy) = (before.sx, before.sy);
     }
 }

@@ -45,6 +45,10 @@ pub mod label {
     pub const DELETE_LIST: &str = "Delete list";
     pub const DELETE_NOTE: &str = "Delete note";
     pub const WRITE: &str = "Write";
+    pub const DELETE_CALENDAR: &str = "Delete calendar";
+    pub const ADD_EVENT: &str = "Add event";
+    pub const ADD_TEXT: &str = "Add text";
+    pub const COPY_TEXT: &str = "Copy as text";
     pub const RESET_KEYS: &str = "Reset all";
     pub const UNDO: &str = "Undo";
     pub const DRAW_ON: &str = "Draw on it";
@@ -65,7 +69,7 @@ enum Popup {
 /// What can be added to the board, in the order of the menu for it. A new kind of thing is a line here.
 const ADD: &[&[(Action, char, &str)]] = &[
     &[(Action::Note, icon::CARD, "Card"), (Action::AddSticky, icon::STICKY, "Sticky"), (Action::AddText, icon::TEXT, "Text"), (Action::AddPin, icon::SPOT, "Pin")],
-    &[(Action::AddTaskList, icon::TASKS, "Task list"), (Action::PickColors, icon::PALETTE, "Palette")],
+    &[(Action::AddTaskList, icon::TASKS, "Task list"), (Action::AddCalendar, icon::CALENDAR, "Calendar"), (Action::PickColors, icon::PALETTE, "Palette")],
 ];
 
 /// A key that was pressed for one command but belongs to another.
@@ -675,13 +679,14 @@ impl App {
         let item: &[&[Action]] = &[
             &[Draw, HideInk, ClearInk, WipeKeep, WipeAll],
             &[Copy, CopyImage, CopyPlain, CopyInk, CopyFile, CopyOutlines],
-            &[Focus, Solo, Crop, TaskAbout],
+            &[Focus, Solo, Crop, TaskAbout, EventAbout],
             &[Group, Fold, MoveOut, Ungroup, Arrange],
             &[Rename, Reveal, Relink, OpenLink],
             &[RemoveColor, Delete],
         ];
         let list: &[&[Action]] = &[&[TickTask, GoToPicture, UnlinkPicture, RemoveTask], &[AddTask, HideDone, ClearDone], &[Copy, Focus, Rename], &[MoveOut, Ungroup], &[Delete]];
         let note: &[&[Action]] = &[&[WriteNote], &[Copy, Focus, OpenLink], &[MoveOut, Ungroup], &[Delete]];
+        let calendar: &[&[Action]] = &[&[WriteEvent, GoToPicture, UnlinkPicture, RemoveEvent], &[AddTask, Today], &[Copy, Focus, Rename], &[MoveOut, Ungroup], &[Delete]];
         let folder: &[&[Action]] = &[&[OpenFolder, MoveOut, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
@@ -689,6 +694,7 @@ impl App {
         if *more && row(ui, t, label::BACK, "", true, false).clicked() {
             *more = false;
         }
+        let on_calendar = self.chosen_calendar().is_some();
         let parts = if selected.is_empty() {
             board
         } else if *more {
@@ -699,6 +705,8 @@ impl App {
             list
         } else if self.chosen_note().is_some() {
             note
+        } else if on_calendar {
+            calendar
         } else {
             item
         };
@@ -718,8 +726,10 @@ impl App {
             OpenLink => selected.iter().any(|i| self.link_of(i).is_some()),
             CopyImage | CopyFile => selected.iter().any(|i| i.media().is_some() || i.is_drawing()),
             Crop | Reveal => selected.iter().any(|i| i.media().is_some()),
-            TaskAbout => selected.len() == 1 && selected[0].media().is_some(),
+            TaskAbout | EventAbout => selected.len() == 1 && selected[0].media().is_some(),
             TickTask | RemoveTask => self.menu_task().is_some(),
+            WriteEvent | RemoveEvent => self.menu_event().is_some(),
+            GoToPicture | UnlinkPicture if on_calendar => self.menu_event_has_picture(),
             GoToPicture | UnlinkPicture => self.menu_task_has_picture(),
             HideDone | ClearDone => tasks.is_some_and(|l| l.tasks.iter().any(|t| t.done)),
             Updates => self.updates.is_some(),
@@ -754,6 +764,11 @@ impl App {
                     HideDone if tasks.is_some_and(|l| l.hide) => label::SHOW_DONE,
                     HideDone => label::HIDE_DONE,
                     ClearDone => label::CLEAR_DONE,
+                    WriteEvent if self.menu_event().is_some_and(|e| e.1.blank()) => label::ADD_TEXT,
+                    WriteEvent => label::WRITE,
+                    AddTask if on_calendar => label::ADD_EVENT,
+                    Copy if on_calendar => label::COPY_TEXT,
+                    Delete if on_calendar => label::DELETE_CALENDAR,
                     Delete if tasks.is_some() => label::DELETE_LIST,
                     Delete if self.chosen_note().is_some() => label::DELETE_NOTE,
                     WriteNote => label::WRITE,
@@ -786,6 +801,7 @@ impl App {
                         Content::Palette(_) => "palette",
                         Content::Drawing(_) => "drawing",
                         Content::Tasks(_) => "tasks",
+                        Content::Calendar(_) => "calendar",
                         _ => i.note().map_or("", crate::notes::Kind::name),
                     }
                     .into()

@@ -6,7 +6,7 @@ use crate::palette::rounded;
 use crate::theme;
 use egui::emath::TSTransform;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke};
+use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke};
 use std::sync::Arc;
 
 /// Letters smaller than this on the screen can't be read.
@@ -64,6 +64,12 @@ impl Face {
     pub fn fill(&self, painter: &Painter, r: Rect, radius: f32, fill: Color32, edge: Stroke) {
         painter.add(Shape::convex_polygon(self.block(r, radius.min(r.width() / 2.0).min(r.height() / 2.0)), fill, edge));
     }
+    /// An icon with its middle there.
+    pub fn sign(&self, painter: &Painter, at: Pos2, sign: char, size: f32, colour: Color32) {
+        let galley = painter.layout_no_wrap(sign.into(), theme::icon_font((size * self.k).clamp(4.0, 96.0)), colour);
+        let shape = egui::epaint::TextShape::new(self.at(at) - galley.size() / 2.0, galley, colour).with_angle_and_anchor(self.rot.to_radians(), Align2::CENTER_CENTER);
+        painter.add(Shape::Text(shape));
+    }
     /// The letters are made in steps of size, so zooming does not fill the letter memory.
     pub fn write(&self, painter: &Painter, at: Pos2, text: &str, letters: Letters, colour: Color32, struck: bool) {
         let size = letters.size * self.k;
@@ -79,9 +85,9 @@ impl Face {
 }
 
 impl App {
-    /// It is being written in now, a list or a note.
+    /// It is being written in now, a list, a note or a calendar.
     pub fn writes_in(&self, id: ItemId) -> bool {
-        self.canvas.tasks.writes(id) || self.canvas.note.as_ref().is_some_and(|n| n.id == id)
+        self.written_in() == Some(id)
     }
     pub fn face(&self, area: Rect, item: &Item) -> Face {
         // it is written upright, in the middle of where it lies

@@ -134,6 +134,7 @@ impl App {
             Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) => self.draw_note(painter, f, item),
             Content::Palette(_) => self.draw_palette(painter, f.area, item, f.t),
             Content::Tasks(list) => self.draw_tasks(painter, f, item, list),
+            Content::Calendar(calendar) => self.draw_calendar(painter, f, item, calendar),
             Content::Media(hash) => {
                 if let Some(m) = self.doc.store.media(hash) {
                     self.draw_media(painter, f.area, item, &m, f.k, f.middle, f.t);
@@ -227,9 +228,17 @@ impl App {
         self.under_point(self.view.to_board(area, p))
     }
     pub fn under_point(&self, world: Pos2) -> Option<Unit> {
+        self.topmost(world, |_| true)
+    }
+    /// What lies below the things that are dragged.
+    pub fn under_held(&self, world: Pos2) -> Option<Unit> {
+        self.topmost(world, |u| !self.doc.board.held(u))
+    }
+    fn topmost(&self, world: Pos2, counts: impl Fn(Unit) -> bool) -> Option<Unit> {
         let board = &self.doc.board;
         board.on(board.at()).iter().rev().copied().find(|u| {
-            self.unit_shown(*u)
+            counts(*u)
+                && self.unit_shown(*u)
                 && if let Unit::Item(i) = u {
                     board.get(*i).is_some_and(|i| !i.is_pin() && if i.is_drawing() { self.touches_drawing(i, world) } else { i.contains(world) })
                 } else {
@@ -297,7 +306,7 @@ impl App {
 
         let free = matches!(self.canvas.gesture, Gesture::None | Gesture::Pan | Gesture::ZoomDrag { .. } | Gesture::Carry { .. })
             && self.canvas.note.is_none()
-            && self.canvas.tasks.writing.is_none();
+            && self.written_in().is_none();
         // panned or zoomed on the way: that wins
         if self.inside.going.is_some_and(|(_, to)| to != self.view.target()) {
             self.inside.going = None;

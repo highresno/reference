@@ -63,6 +63,7 @@ pub fn typing(e: &Event) -> bool {
 impl App {
     /// Start or go on writing here. The list is selected and comes into view.
     pub fn write_task(&mut self, area: Rect, list: ItemId, task: TaskId, caret: Caret) {
+        self.finish_event();
         if self.canvas.tasks.writing.as_ref().is_some_and(|w| w.list != list) {
             self.finish_tasks();
         }
@@ -93,21 +94,30 @@ impl App {
     fn flush(&mut self) {
         let Some(w) = &mut self.canvas.tasks.writing else { return };
         let (list, task) = (w.list, w.task);
-        let mut events = std::mem::take(&mut w.later);
-        self.ctx.input_mut(|i| events.extend(i.events.extract_if(.., |e| typing(e))));
-        let new: String = events.iter().filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None }).collect();
-        if new.is_empty() {
-            return;
-        }
+        let mut later = std::mem::take(&mut w.later);
         let Some(text) = self.text_in(list, task) else { return };
-        let (from, to) = self.marked().map_or((usize::MAX, usize::MAX), |r| {
+        if let Some(text) = self.typed(field(), &mut later, &text) {
+            self.set_text(list, task, text);
+        }
+    }
+    /// The text of a field with what it has not seen yet: what waited, and what was typed in this frame.
+    pub fn typed(&self, field: Id, later: &mut VecDeque<Event>, text: &str) -> Option<String> {
+        self.ctx.input_mut(|i| later.extend(i.events.extract_if(.., |e| typing(e))));
+        let new: String = later.drain(..).filter_map(|e| if let Event::Text(t) = e { Some(t) } else { None }).collect();
+        if new.is_empty() {
+            return None;
+        }
+        let (from, to) = self.marked_in(field).map_or((usize::MAX, usize::MAX), |r| {
             let r = r.as_sorted_char_range();
             (r.start.0, r.end.0)
         });
-        self.set_text(list, task, cut(&text, from).0 + &new + &cut(&text, to).1);
+        Some(cut(text, from).0 + &new + &cut(text, to).1)
     }
     fn marked(&self) -> Option<CCursorRange> {
-        TextEditState::load(&self.ctx, field())?.cursor.char_range()
+        self.marked_in(field())
+    }
+    fn marked_in(&self, field: Id) -> Option<CCursorRange> {
+        TextEditState::load(&self.ctx, field)?.cursor.char_range()
     }
     fn set_text(&mut self, list: ItemId, task: TaskId, text: String) {
         self.doc.board.begin();
@@ -132,18 +142,22 @@ impl App {
         let Some(w) = &self.canvas.tasks.writing else { return };
         let Some(item) = self.doc.board.get(w.list).cloned() else { return };
         let Some(text) = item.list().and_then(|l| self.card(&item, l).text_of(w.task)) else { return };
+        self.see_text(area, &item, text, letters_of(w.task).size, 2.0 * ROW);
+    }
+    /// Text on a card can be read and seen, with this much room below it.
+    pub fn see_text(&mut self, area: Rect, item: &Item, text: Rect, size: f32, below: f32) {
         let now = self.time();
         let mut to = self.view.target();
         let k = item.sx.abs();
         let free = self.free(area);
-        if letters_of(NAME + 1).size * to.zoom * k < READABLE {
+        if size * to.zoom * k < READABLE {
             to = self.fit(area, item.bounds());
             to.zoom = readable(to.zoom * k) / k;
             to.centre = item.centre() - (free.center() - area.center()) / to.zoom;
         }
         // where it will be on the screen
         let top = area.center().y + (item.centre().y - item.half().y + text.min.y * k - to.centre.y) * to.zoom;
-        let bottom = top + (text.height() + 2.0 * ROW) * k * to.zoom;
+        let bottom = top + (text.height() + below) * k * to.zoom;
         let (first, last) = (free.min.y + crate::theme::S4, free.max.y - crate::theme::S4);
         if bottom > last || top < first {
             // the top wins when there is no room for both
@@ -187,6 +201,12 @@ impl App {
         };
         // only the height changed, or nothing did
         if same { self.doc.board.drop_step() } else { self.doc.board.commit() }
+    }
+    /// Nothing is written in any more, whatever it was.
+    pub fn finish_writing(&mut self) {
+        self.finish_tasks();
+        self.finish_note();
+        self.finish_event();
     }
     /// The writing is done: what nobody wrote anything in goes, also the list.
     pub fn finish_tasks(&mut self) {
@@ -252,8 +272,9 @@ impl App {
         if matches!(events.front(), Some(Event::Text(_))) {
             events.pop_front(); // the letter of that key
         }
-        if let Some(w) = &mut self.canvas.tasks.writing {
-            w.later.extend(events.into_iter().filter(typing));
+        let (list, event) = (&mut self.canvas.tasks.writing, &mut self.canvas.calendars.writing);
+        if let Some(later) = list.as_mut().map(|w| &mut w.later).or(event.as_mut().map(|w| &mut w.later)) {
+            later.extend(events.into_iter().filter(typing));
             self.ctx.request_repaint();
         }
     }

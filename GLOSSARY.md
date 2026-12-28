@@ -17,8 +17,11 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Palette | `Content::Palette` | src/palette.rs | A card with colours on the board. Click a colour to copy its hex, drag it to move it |
 | Task list | `Content::Tasks`, `Tasks` | src/tasks | Shift+T. A card with things to do and a bar for how far along they are. Its name is the name of the item. Not selected it can only be ticked |
 | Task, subtask | `Task`, `Task::sub` | src/tasks/mod.rs | One level of subtasks. A task with subtasks is done when they all are, and only they are counted |
-| Photo link | `Link` | src/tasks/mod.rs | The picture a task is about. Drag a task onto a photo, or right-click the photo |
+| Photo link | `Link` | src/tasks/mod.rs | The picture a task or an event is about. Drag it onto a photo, or right-click the photo |
 | Hide completed | `Tasks::hide`, `Action::HideDone` | src/tasks | "3 hidden" at the bottom of the list shows them again |
+| Calendar | `Content::Calendar`, `Calendar` | src/calendar | From the Ctrl+A menu. A card with a month. Its name is the name of the item. Not selected one can only turn the page. "Month" in the prototype |
+| Event | `Entry` | src/calendar/mod.rs | Something on one day or several in a calendar, with words, a photo or both. A photo dropped on a day is an event too |
+| Go to today | `Action::Today` | src/calendar/hand.rs | Also a click on the name of the month |
 | Pick colors | `Action::PickColors`, `Dropper` | src/dropper.rs | I, as in Create. Click for one colour, swipe for up to six, Shift for more. The palette then follows the pointer until a click |
 | Remove color | `Action::RemoveColor` | src/dropper.rs | In the menu on a colour |
 | Drawing | `Ink`, `Item::ink` | src/ink/mod.rs, src/board/drawn.rs | What is drawn on a picture, with every step of it. Saved in the board file. The undo of the board never touches it |

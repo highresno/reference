@@ -61,6 +61,7 @@ ICONS = [
     ("SPOT", "Location01"),
     ("TASKS", "CheckList"),
     ("PALETTE", "PaintBoard"),
+    ("CALENDAR", "Calendar03"),
 ]
 FIRST = 0xE000
 GRID = 24

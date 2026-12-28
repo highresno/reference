@@ -305,6 +305,7 @@ pub fn copy(store: &Store, picks: &[Pick], pins: Vec<Item>, folders: Vec<Folder>
                 Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) => p.item.words().map(str::to_string),
                 Content::Palette(c) => Some(c.iter().map(|c| hex(*c)).collect::<Vec<_>>().join("\n")),
                 Content::Tasks(l) => Some(l.as_text(&p.item.name)),
+                Content::Calendar(c) => Some(c.as_text(&p.item.name)),
                 Content::Media(_) | Content::Drawing(_) => None,
             };
             let texts: Vec<String> = picks.iter().filter_map(words).collect();

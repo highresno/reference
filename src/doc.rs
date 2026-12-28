@@ -117,7 +117,7 @@ impl App {
     pub fn settle_everything(&mut self) {
         self.finish_note();
         self.put_pen_away();
-        self.finish_tasks();
+        self.finish_writing();
         self.settle_gesture(true);
         self.imports.retain(|p| !p.finished.load(std::sync::atomic::Ordering::Acquire));
         while let Ok(i) = self.arrived.1.try_recv() {

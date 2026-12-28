@@ -26,6 +26,9 @@
 | A note, and what lies where on it | `App::draw_note`, `Look` | src/notes/look.rs |
 | Pins and their text | `App::draw_pins`, `pin_at` | src/notes/pins.rs |
 | Writing in a note | `App::write_note`, `note_editor` | src/notes/write.rs |
+| Card with a month, and what lies where on it | `App::draw_calendar`, `Month` | src/calendar/month.rs |
+| Small picture on a card | `App::draw_small_picture` | src/tasks/card.rs |
+| Icon on a card | `Face::sign` | src/letters.rs |
 | Ground behind the things on a canvas | `App::draw_plate` | src/folderview.rs |
 | Message with buttons in the corner | `Card` | src/update/mod.rs, view.rs |
 | One choice of a few, side by side | `choice` | src/chrome.rs |

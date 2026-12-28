@@ -80,6 +80,7 @@ pub enum Content {
     Drawing([f32; 2]),
     /// Things to do. Its name is the name of the item.
     Tasks(crate::tasks::Tasks),
+    Calendar(crate::calendar::Calendar),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,7 +143,9 @@ impl Item {
     pub fn media(&self) -> Option<&str> {
         match &self.content {
             Content::Media(h) => Some(h),
-            Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) => None,
+            Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) => {
+                None
+            }
         }
     }
     pub fn cropped(&self) -> bool {
