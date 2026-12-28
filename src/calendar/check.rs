@@ -56,6 +56,8 @@ impl App {
                 // one that was left open the last time would lie over the calendar
                 if self.panel_takes(area) > 0.0 {
                     self.run(Action::Panel, area);
+                    b.again(); // the board gets its room when the panel is gone
+                    return false;
                 }
                 let all = self.doc.board.bounds().unwrap_or(area);
                 let room = Rect::from_min_max(all.min, all.max + vec2(all.width() * 1.6, 0.0));
