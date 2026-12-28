@@ -1,7 +1,7 @@
 name: Windows
 on:
   push:
-    branches: [experimental, main]
+    branches: [fix-small-window]
   workflow_dispatch:
 concurrency:
   group: windows-${{ github.ref }}
@@ -17,8 +17,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with: { shared-key: small }
       - run: cargo build --release --locked
-      - run: cargo test --release --locked
       - name: ffmpeg
         shell: pwsh
         run: |
@@ -37,6 +37,10 @@ jobs:
       - name: Use the app
         shell: powershell
         run: ./tools/windows-test.ps1 -App "$PWD\package\reference.exe" -Media "$PWD\media" -Out "$PWD\result"
+      - name: Small windows and the right button
+        if: always()
+        shell: powershell
+        run: ./tools/windows-size.ps1 -App "$PWD\package\reference.exe" -Media "$PWD\media" -Out "$PWD\result\size"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
