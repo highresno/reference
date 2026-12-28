@@ -75,7 +75,11 @@ fn main() -> eframe::Result {
         let _ = log::set_boxed_logger(Box::new(FileLog(Mutex::new(f))));
         log::set_max_level(log::LevelFilter::Info);
     }
-    std::panic::set_hook(Box::new(|p| log::error!("{p}\n{}", std::backtrace::Backtrace::force_capture())));
+    std::panic::set_hook(Box::new(|p| {
+        let text = format!("{p}\n{}", std::backtrace::Backtrace::force_capture());
+        log::error!("{text}");
+        keep_crash(&text);
+    }));
 
     let mut open: Vec<PathBuf> = Vec::new();
     let mut bench = None;
@@ -134,6 +138,18 @@ fn main() -> eframe::Result {
         });
     }
     eframe::run_native("reference", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, resume, bench)?))))
+}
+
+/// The log is gone after two starts. This file stays, so that a crash can still be read days later.
+fn keep_crash(text: &str) {
+    let path = paths::data().join("crashes.txt");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let version = option_env!("REFERENCE_COMMIT").unwrap_or(env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(f, "{} {version}\n{text}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    }
 }
 
 /// `\\?\C:\x` is right but no program shows it, and some can't open it.
