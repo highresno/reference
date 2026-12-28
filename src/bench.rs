@@ -1,5 +1,7 @@
 //! `--check <folder>`: drive the app by itself, measure, take pictures and quit. For tests on machines without a person.
 
+mod small;
+
 use crate::app::App;
 use crate::board::{Item, ItemId, MediaKind};
 use crate::camera::View;
@@ -52,6 +54,8 @@ pub struct Bench {
     pub calendar: usize,
     pub photo: Option<(ItemId, Pos2)>,
     pub written: String,
+    /// Frames so far of the check with small windows.
+    small: usize,
 }
 
 impl Bench {
@@ -75,6 +79,7 @@ impl Bench {
             calendar: 0,
             photo: None,
             written: String::new(),
+            small: 0,
         }
     }
     fn next(&mut self) {
@@ -480,7 +485,12 @@ impl App {
                 b.picture(&self.ctx, "8-add");
                 b.next();
             }
-            26 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
+            26 if t > 0.3 => {
+                if self.small_check(&mut b, area) {
+                    b.next();
+                }
+            }
+            27 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
                 b.say(if b.failed { "RESULT failed".into() } else { "RESULT ok".into() });
                 let code = i32::from(b.failed);
                 self.on_exit_now();

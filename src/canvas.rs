@@ -85,20 +85,28 @@ pub enum Gesture {
 pub struct WindowDrag {
     at: Pos2,
     screen: Option<[i32; 2]>,
+    /// Where the window was, in pixels of the screen. None when it stays where it is.
     window: Option<Pos2>,
     pub moved: bool,
 }
+/// How far the hand may slip while it clicks with the right button.
+const SLIP: f32 = 8.0;
+
 impl WindowDrag {
     pub fn follow(&mut self, ctx: &egui::Context, p: Pos2) {
-        self.moved |= (p - self.at).length() > DRAG_START;
+        self.moved |= self.window.is_some() && (p - self.at).length() > SLIP;
         if self.moved
             && let (Some(a), Some(b), Some(w)) = (self.screen, platform::pointer(), self.window)
         {
-            let d = vec2((b[0] - a[0]) as f32, (b[1] - a[1]) as f32) / ctx.pixels_per_point();
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(w + d));
+            // the scale is asked for each time: it is another one on another screen
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(moved_to(w, a, b, ctx.pixels_per_point())));
             ctx.request_repaint();
         }
     }
+}
+/// Where the window goes, in points, when the pointer went from `a` to `b` on the screen.
+fn moved_to(window: Pos2, a: [i32; 2], b: [i32; 2], pixels_per_point: f32) -> Pos2 {
+    ((window + vec2((b[0] - a[0]) as f32, (b[1] - a[1]) as f32)).to_vec2() / pixels_per_point).to_pos2()
 }
 
 /// What the view keeps showing when the window changes size.
@@ -414,7 +422,10 @@ impl App {
     }
 
     pub fn start_window_drag(&self, p: Pos2) -> WindowDrag {
-        let window = self.ctx.input(|i| i.viewport().outer_rect).map(|r| r.min);
+        // Windows takes a maximized window back to its small size when it is told to move
+        let whole = self.ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false));
+        let scale = self.ctx.pixels_per_point();
+        let window = self.ctx.input(|i| i.viewport().outer_rect).filter(|_| !whole).map(|r| (r.min.to_vec2() * scale).to_pos2());
         WindowDrag { at: p, screen: platform::pointer(), window, moved: false }
     }
 
@@ -729,7 +740,7 @@ impl App {
             }
             Gesture::Right(mut d) => {
                 if right_up {
-                    if !d.moved && (p - d.at).length() <= DRAG_START && over {
+                    if !d.moved && over {
                         if let Some(unit) = self.canvas.hover
                             && !self.is_picked(unit)
                         {
@@ -1036,5 +1047,13 @@ mod tests {
         assert!(!touches(&i, Rect::from_min_size(corner, vec2(4.0, 4.0))));
         assert!(touches(&i, Rect::from_center_size(Pos2::ZERO, vec2(1.0, 1.0))));
         assert!(touches(&i, Rect::from_center_size(Pos2::ZERO, vec2(900.0, 900.0))));
+    }
+
+    #[test]
+    fn the_window_follows_the_pointer_also_onto_a_screen_with_another_scale() {
+        let window = pos2(300.0, 150.0);
+        assert_eq!(moved_to(window, [500, 500], [500, 500], 1.5), pos2(200.0, 100.0));
+        assert_eq!(moved_to(window, [500, 500], [800, 440], 1.5) * 1.5, pos2(600.0, 90.0));
+        assert_eq!(moved_to(window, [500, 500], [800, 440], 1.0), pos2(600.0, 90.0));
     }
 }

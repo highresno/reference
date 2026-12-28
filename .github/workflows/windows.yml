@@ -37,6 +37,10 @@ jobs:
       - name: Use the app
         shell: powershell
         run: ./tools/windows-test.ps1 -App "$PWD\package\reference.exe" -Media "$PWD\media" -Out "$PWD\result"
+      - name: Small windows and the right button
+        if: always()
+        shell: powershell
+        run: ./tools/windows-size.ps1 -App "$PWD\package\reference.exe" -Media "$PWD\media" -Out "$PWD\result\size"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
