@@ -448,9 +448,12 @@ impl App {
                 }
             }
             AddFence => {
-                let at = self.spot_for_new(area);
-                let size = crate::fence::NEW / self.view.target().zoom.max(1e-4);
-                self.doc.board.add_fence(at, size);
+                let zoom = self.view.target().zoom;
+                match self.canvas.add_at.take() {
+                    // put down by hand: there it lies
+                    Some(at) => self.doc.board.add_fence_in(crate::fence::new_at(at, zoom)),
+                    None => self.doc.board.add_fence(self.pointer_on_board(area), crate::fence::new_at(Pos2::ZERO, zoom).size()),
+                };
             }
             Duplicate => {
                 self.doc.board.begin();
@@ -813,7 +816,7 @@ impl App {
                 }
                 Gesture::Pick(_) | Gesture::Event => self.settle_gesture(false),
                 // a new palette waits on the pointer
-                Gesture::None | Gesture::Crop { .. } | Gesture::Carry { .. } => {}
+                Gesture::None | Gesture::Crop { .. } | Gesture::Carry { .. } | Gesture::Place(_) => {}
                 _ => {
                     self.canvas.gesture = Gesture::None;
                     self.canvas.tasks.let_go();

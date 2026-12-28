@@ -28,6 +28,7 @@ mod notes;
 mod palette;
 mod panel;
 mod paths;
+mod placing;
 mod platform;
 mod player;
 mod prefs;

@@ -11,6 +11,10 @@ pub const NAMELESS: &str = "Frame";
 const EMPTY: &str = "Drop photos here";
 /// A new one on the screen, whatever the zoom.
 pub const NEW: Vec2 = vec2(320.0, 210.0);
+/// Where on the board that is, with its corner at `at`.
+pub fn new_at(at: Pos2, zoom: f32) -> Rect {
+    Rect::from_min_size(at, NEW / zoom.max(1e-4))
+}
 const LINE: f32 = 1.5;
 const TARGET: f32 = 3.0;
 /// The name keeps its size on the screen.

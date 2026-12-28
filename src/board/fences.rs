@@ -27,7 +27,11 @@ impl Item {
     }
 }
 
-fn new_fence(id: ItemId, group: FolderId, r: Rect, fence: Fence) -> Item {
+/// An empty one, that waits for something to be put in it.
+pub fn new_fence(id: ItemId, group: FolderId, r: Rect) -> Item {
+    fence_with(id, group, r, Fence { pad: PAD, waits: true })
+}
+fn fence_with(id: ItemId, group: FolderId, r: Rect, fence: Fence) -> Item {
     Item {
         id,
         content: Content::Fence(fence),
@@ -240,9 +244,12 @@ impl Board {
     /// An empty one near `at`, where it covers nothing.
     pub fn add_fence(&mut self, at: Pos2, size: Vec2) -> ItemId {
         let others: Vec<Rect> = self.on(self.at()).iter().filter_map(|u| self.place_of(*u)).collect();
+        self.add_fence_in(free_spot(&others, size, at))
+    }
+    /// An empty fence exactly there.
+    pub fn add_fence_in(&mut self, r: Rect) -> ItemId {
         let id = self.new_id();
-        let fence = new_fence(id, self.at(), free_spot(&others, size, at), Fence { pad: PAD, waits: true });
-        self.add(vec![fence], vec![]);
+        self.add(vec![new_fence(id, self.at(), r)], vec![]);
         id
     }
     fn to_enclose(&self) -> Vec<Unit> {
@@ -263,7 +270,7 @@ impl Board {
         let near = |u: &&Unit| !units.contains(u) && !self.get(u.id()).is_some_and(Item::is_fence) && self.place_of(**u).is_some_and(|r| r.intersects(all.expand(PAD)));
         let pad = if self.on(self.at()).iter().any(|u| near(&u)) { GAP / 2.0 } else { PAD };
         let id = self.new_id();
-        let mut fence = new_fence(id, self.at(), all.expand(pad), Fence { pad, waits: true });
+        let mut fence = fence_with(id, self.at(), all.expand(pad), Fence { pad, waits: true });
         if let [one] = old[..] {
             fence.name = self.get(one).map(|i| i.name.clone()).unwrap_or_default();
         }

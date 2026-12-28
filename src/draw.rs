@@ -70,6 +70,7 @@ impl App {
         self.draw_day_aim(&painter, f);
         self.draw_edge(&painter, area, t);
         self.draw_dropper(&painter, area, t);
+        self.draw_placing(&painter, f);
     }
 
     /// The board is exactly as large as what lies on it, and shrinks when something is removed.

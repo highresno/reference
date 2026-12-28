@@ -111,7 +111,7 @@ impl App {
         let mut text = old.clone();
         let mut lay = |ui: &Ui, text: &dyn TextBuffer, _: f32| ui.fonts_mut(|f| f.layout_job(look.job(text.as_str(), face.k, ink)));
         let first = look.first();
-        let faint = RichText::new(hint(kind)).font((first.font)(first.size * face.k)).color(ink.gamma_multiply(0.6));
+        let faint = RichText::new(hint(kind)).font((first.font)(first.size * face.k));
         let hand = !matches!(self.canvas.gesture, Gesture::None | Gesture::Press { .. });
         // a tab is nothing in a note, and keys are about what is being moved
         self.ctx.input_mut(|i| i.events.retain(|e| !(hand && typing(e) || matches!(e, Event::Key { key: Key::Tab, .. }))));
@@ -122,6 +122,7 @@ impl App {
             ui.set_clip_rect(area);
             ui.set_max_width(wide);
             ui.visuals_mut().text_cursor.stroke.color = ink;
+            ui.visuals_mut().weak_text_color = Some(ink.gamma_multiply(0.6)); // the hint
             let behind = ui.painter().add(Shape::Noop);
             let out = TextEdit::multiline(&mut text)
                 .id(field())

@@ -5,7 +5,7 @@ A card on the board with one month: events on their days, and photos in the days
 
 ## Acceptance criteria
 
-1. Ctrl+A, Calendar makes one where the menu was opened, showing this month, as large on the screen as any other. One writes its name first. Unlike a list it stays also when nothing is written in it. It has no key of its own.
+1. Shift+A, Calendar makes one that hangs on the pointer until a click puts it down, showing this month, as large on the screen as any other. One writes its name first. Unlike a list it stays also when nothing is written in it. It has no key of its own.
 2. Weeks start on Monday, with their number on the left. Days of the month before and after are faint, today is marked. A week is as high as its events need.
 3. The arrows and the name of the month (back to today) always work. Everything else needs the calendar to be selected on its own; a first click on it, or a drag, is about the calendar as a thing on the board. Which month is shown is not saved, and looking at another one is no change to the board: nothing else moves.
 4. In a selected calendar a click on a day makes an event there and one writes, a click on an event or its photo writes in it. Clicking another day while writing only ends the writing. An event nobody wrote anything in goes, unless it has a photo.

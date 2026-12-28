@@ -314,7 +314,7 @@ impl App {
             self.view.go(to, time);
         }
 
-        let free = matches!(self.canvas.gesture, Gesture::None | Gesture::Pan | Gesture::ZoomDrag { .. } | Gesture::Carry { .. })
+        let free = matches!(self.canvas.gesture, Gesture::None | Gesture::Pan | Gesture::ZoomDrag { .. } | Gesture::Carry { .. } | Gesture::Place(_))
             && self.canvas.note.is_none()
             && self.written_in().is_none();
         // panned or zoomed on the way: that wins

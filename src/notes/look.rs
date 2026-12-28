@@ -157,8 +157,9 @@ impl App {
     }
     /// Most of it lies on a picture.
     pub fn over_picture(&self, item: &Item) -> bool {
-        // seen from outside its folder it has another place
-        self.doc.board.get(item.id).is_some_and(|i| self.doc.board.picture_at(i.group, i.centre()).is_some())
+        // seen from outside its folder it has another place. A new one is not on the board yet
+        let i = self.doc.board.get(item.id).unwrap_or(item);
+        self.doc.board.picture_at(i.group, i.centre()).is_some()
     }
 
     pub fn draw_note(&self, painter: &Painter, f: Frame<'_>, item: &Item) {
@@ -202,6 +203,12 @@ impl App {
         let ink = self.ink_of_note(item, t);
         let at = pad(look.kind).to_pos2();
         if item.words().is_some_and(str::is_empty) {
+            // also seen on a light picture, while it is on its way there
+            if look.kind == Kind::Text {
+                for (by, colour) in self.glow(item, look.letters.size * face.k, t) {
+                    Face { corner: face.corner + by, ..face }.write(painter, at, hint(look.kind), look.first(), colour.gamma_multiply(0.6), false);
+                }
+            }
             face.write(painter, at, hint(look.kind), look.first(), ink.gamma_multiply(0.6), false);
             return;
         }

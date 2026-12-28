@@ -66,6 +66,8 @@ pub enum Gesture {
         colours: Vec<Rgb>,
         at: Pos2,
     },
+    /// Something new from the menu hangs on the pointer until the next click.
+    Place(Box<crate::placing::Placing>),
     /// One colour is dragged out of its palette.
     Colour {
         from: ItemId,
@@ -127,7 +129,7 @@ pub struct Canvas {
     pub note: Option<crate::notes::Writing>,
     /// The paper that was picked last.
     pub paper: Option<crate::notes::Paper>,
-    /// Where on the board the menu for adding was opened.
+    /// Where on the board something from the menu for adding is put down.
     pub add_at: Option<Pos2>,
     /// Where the pointer was last seen.
     pointer: Option<Pos2>,
@@ -348,7 +350,9 @@ impl App {
                 self.settle_gesture(false);
                 true
             }
-            Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task | Gesture::Event if matches!(key, Key::Escape | Key::X | Key::Delete) => {
+            Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Place(_) | Gesture::Colour { .. } | Gesture::Task | Gesture::Event
+                if matches!(key, Key::Escape | Key::X | Key::Delete) =>
+            {
                 self.settle_gesture(false);
                 true
             }
@@ -439,7 +443,7 @@ impl App {
         self.canvas.pointer = pos.or(self.canvas.pointer);
         let mut known = if matches!(self.canvas.gesture, Gesture::None) { pos } else { self.canvas.pointer };
         // a fast hand moves on before the frame is drawn: what it grabs is where the button went down
-        if (left || right || middle) && matches!(self.canvas.gesture, Gesture::None | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. }) {
+        if (left || right || middle) && matches!(self.canvas.gesture, Gesture::None | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Place(_)) {
             known = self.pressed_at().or(known);
             self.ctx.request_repaint();
         }
@@ -453,7 +457,7 @@ impl App {
         // panning works in the middle of everything
         let in_hand = matches!(
             self.canvas.gesture,
-            Gesture::Transform(_) | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Colour { .. } | Gesture::Task | Gesture::Event
+            Gesture::Transform(_) | Gesture::Crop { .. } | Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Place(_) | Gesture::Colour { .. } | Gesture::Task | Gesture::Event
         );
         if over && middle && !in_hand {
             self.canvas.gesture = if held.ctrl { Gesture::ZoomDrag { at: p, y: p.y - p.x, zoom: self.view.now.zoom } } else { Gesture::Pan };
@@ -578,6 +582,17 @@ impl App {
                     self.ctx.set_cursor_icon(CursorIcon::Grabbing);
                     self.aim_palette(p, world);
                     self.canvas.gesture = Gesture::Carry { colours, at: world };
+                }
+            }
+            Gesture::Place(placing) => {
+                if right && over {
+                    return;
+                }
+                if left && over {
+                    self.put_down(&placing, area, world);
+                } else {
+                    self.ctx.set_cursor_icon(CursorIcon::Grabbing);
+                    self.canvas.gesture = Gesture::Place(placing);
                 }
             }
             Gesture::Colour { from, index } => {

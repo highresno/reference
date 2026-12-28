@@ -13,13 +13,14 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Sticky, paper | `Content::Sticky`, `Paper` | src/notes | Square, in one of five colours. The letters fill it |
 | Text | `Content::Text` | src/notes | Letters without a ground, also on top of a picture |
 | Pin on a picture | `Content::Pin` | src/notes/pins.rs, src/board/noted.rs | A number with a text behind it. Belongs to the picture it stands on. Not the pins of the file window |
-| Add menu | `Action::AddMenu`, `ADD` | src/chrome.rs | Ctrl+A. Everything that can be put on the board. Select all was here and is Ctrl+Shift+A since 2026-12-28 |
+| Add menu | `Action::AddMenu`, `ADD` | src/chrome.rs | Shift+A. Everything that can be put on the board. Was Ctrl+A for some hours on 2026-12-28 |
+| Put down | `Gesture::Place`, `Placing` | src/placing.rs | What is picked in the Add menu hangs on the pointer until a click |
 | Palette | `Content::Palette` | src/palette.rs | A card with colours on the board. Click a colour to copy its hex, drag it to move it |
 | Task list | `Content::Tasks`, `Tasks` | src/tasks | Shift+T. A card with things to do and a bar for how far along they are. Its name is the name of the item. Not selected it can only be ticked |
 | Task, subtask | `Task`, `Task::sub` | src/tasks/mod.rs | One level of subtasks. A task with subtasks is done when they all are, and only they are counted |
 | Photo link | `Link` | src/tasks/mod.rs | The picture a task or an event is about. Drag it onto a photo, or right-click the photo |
 | Hide completed | `Tasks::hide`, `Action::HideDone` | src/tasks | "3 hidden" at the bottom of the list shows them again |
-| Calendar | `Content::Calendar`, `Calendar` | src/calendar | From the Ctrl+A menu. A card with a month. Its name is the name of the item. Not selected one can only turn the page. "Month" in the prototype |
+| Calendar | `Content::Calendar`, `Calendar` | src/calendar | From the Shift+A menu. A card with a month. Its name is the name of the item. Not selected one can only turn the page. "Month" in the prototype |
 | Event | `Entry` | src/calendar/mod.rs | Something on one day or several in a calendar, with words, a photo or both. A photo dropped on a day is an event too |
 | Go to today | `Action::Today` | src/calendar/hand.rs | Also a click on the name of the month |
 | Pick colors | `Action::PickColors`, `Dropper` | src/dropper.rs | I, as in Create. Click for one colour, swipe for up to six, Shift for more. The palette then follows the pointer until a click |

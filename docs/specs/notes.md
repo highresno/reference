@@ -5,8 +5,8 @@ shows how they look; this is what they have to do.
 
 ## Acceptance criteria
 
-1. Ctrl+A opens a menu at the pointer: Card, Sticky, Text, Pin, Task list, Palette. Arrows, Enter and the pointer pick, Ctrl+A or Esc closes. What is picked lands where the pointer was when the menu opened. A new kind of thing is one more line in `ADD` in src/chrome.rs.
-2. Ctrl+A still selects the text while one is writing. Select all is Ctrl+Shift+A. T is a card, Shift+T a task list, I a palette.
+1. Shift+A opens a menu at the pointer: Card, Sticky, Text, Pin, Task list, Calendar, Palette, Frame. Arrows, Enter and the pointer pick, Shift+A or Esc closes. What is picked hangs on the pointer, as large as it will be, until a left click puts it down exactly there; one can pan, zoom and go into folders on the way. Esc or a right click gives it up. For a palette the colors are picked first. T and Shift+T still put theirs down at once. A new kind of thing is one more line in `ADD` in src/chrome.rs.
+2. Ctrl+A selects all, or the text while one is writing, where Shift+A is a capital A. T is a card, Shift+T a task list, I a palette.
 3. **Card**: a first line that is its name, and text under it. As high as its text, and Shift and a side makes it wider.
 4. **Sticky**: square paper in one of five colours, picked under it while it is selected. The letters fill the paper and get smaller with more text; when they are as small as they get, the paper grows. A new sticky has the colour used last.
 5. **Text**: letters without a ground, readable on any picture. As wide as its lines until a side is dragged; then the text breaks there.

@@ -21,7 +21,7 @@ mod noted;
 mod pack;
 mod ties;
 pub use drawn::Place;
-pub use fences::Fence;
+pub use fences::{Fence, new_fence};
 pub use folders::{Fan, Folder, FolderId, Folders, Lens, Unit};
 
 pub type ItemId = u64;

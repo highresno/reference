@@ -238,9 +238,12 @@ impl App {
                     if kind == Kind::Card {
                         b.key(Key::T, Modifiers::NONE);
                     } else {
-                        b.key(Key::A, Modifiers::CTRL);
+                        // it is picked somewhere else and carried here
+                        b.events.push_back(Event::PointerMoved(at + egui::vec2(120.0, 60.0)));
+                        b.key(Key::A, Modifiers::SHIFT);
                         (0..kind as usize).for_each(|_| b.key(Key::ArrowDown, Modifiers::NONE));
                         b.key(Key::Enter, Modifiers::NONE);
+                        b.drag([at].into_iter(), PointerButton::Primary, Modifiers::NONE);
                     }
                     for (k, line) in NOTES[n].1.lines().enumerate() {
                         if k > 0 {

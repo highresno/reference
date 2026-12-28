@@ -5,7 +5,7 @@ looks and feels; this is what it has to do. In the code it is a fence, see the g
 
 ## Acceptance criteria
 
-1. Select things, right-click, "Frame selection" (for one thing "Frame this"). "Frame" in the Ctrl+A menu makes an empty one at the pointer, where it covers nothing, as large on the screen whatever the zoom. It has no key of its own.
+1. Select things, right-click, "Frame selection" (for one thing "Frame this"). "Frame" in the Shift+A menu makes an empty one that hangs on the pointer until a click puts it down, as large on the screen whatever the zoom. It has no key of its own.
 2. The line is always around what is in it, with air: 24 units, or half the gap when others lie closer than that when it is made. It grows and shrinks at once, and glides there.
 3. A frame goes away when the last thing leaves it. A new, empty one is dashed and waits for its first. Dragging the last thing out and in again in one drag changes nothing.
 4. A drag takes something into the frame under the pointer, which lights up, and out of its own when the pointer is outside where that frame was. Nothing is moved aside. Esc puts everything back.

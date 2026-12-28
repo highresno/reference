@@ -64,10 +64,12 @@ impl App {
                 self.view.set(View::fit(area, room));
                 let at = self.view.to_screen(area, all.right_top()) + vec2(20.0, 0.0);
                 b.key(Key::Escape, Modifiers::NONE);
-                b.events.push_back(Event::PointerMoved(Pos2::new(at.x.min(area.max.x - 660.0), at.y.max(60.0))));
-                b.key(Key::A, Modifiers::CTRL);
+                let at = Pos2::new(at.x.min(area.max.x - 660.0), at.y.max(60.0));
+                b.events.push_back(Event::PointerMoved(area.center()));
+                b.key(Key::A, Modifiers::SHIFT);
                 (0..5).for_each(|_| b.key(Key::ArrowDown, Modifiers::NONE));
                 b.key(Key::Enter, Modifiers::NONE);
+                click(b, at, PointerButton::Primary);
                 write(b, NAME);
                 b.key(Key::Enter, Modifiers::NONE);
             }

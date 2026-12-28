@@ -32,7 +32,7 @@ impl App {
     }
     /// The pin whose bubble is open: the one that is written in, else the one that is selected, else pointed at.
     pub fn open_pin(&self) -> Option<&Item> {
-        if self.canvas.moving() || matches!(self.canvas.gesture, Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Box { .. }) || self.pen.up() {
+        if self.canvas.moving() || matches!(self.canvas.gesture, Gesture::Pick(_) | Gesture::Carry { .. } | Gesture::Place(_) | Gesture::Box { .. }) || self.pen.up() {
             return None;
         }
         let board = &self.doc.board;
@@ -89,12 +89,10 @@ impl App {
                 painter.circle(p, TINY, t.accent, Stroke::new(1.5, if picked { t.text } else { t.halo }));
                 continue;
             }
-            painter.circle_filled(p + vec2(0.0, 1.5), DOT + 1.5, Color32::from_black_alpha(70));
             if picked {
                 painter.circle(p, DOT + 4.0, Color32::TRANSPARENT, Stroke::new(2.0, t.accent));
             }
-            painter.circle(p, DOT, t.accent, Stroke::new(1.5, t.on_accent));
-            painter.text(p, Align2::CENTER_CENTER, n + 1, theme::medium(theme::TEXT_SM), t.on_accent);
+            self.draw_dot(painter, p, n + 1, t);
         }
         let Some(pin) = open else { return };
         let r = self.bubble(area, pin);
@@ -109,6 +107,11 @@ impl App {
             Some(_) => face.write(painter, at, look.text(), look.letters, t.text, false),
             None => face.write(painter, at, hint(look.kind), look.letters, t.muted, false),
         }
+    }
+    pub fn draw_dot(&self, painter: &Painter, p: Pos2, number: usize, t: &Tokens) {
+        painter.circle_filled(p + vec2(0.0, 1.5), DOT + 1.5, Color32::from_black_alpha(70));
+        painter.circle(p, DOT, t.accent, Stroke::new(1.5, t.on_accent));
+        painter.text(p, Align2::CENTER_CENTER, number, theme::medium(theme::TEXT_SM), t.on_accent);
     }
     /// What to look at to see a pin: the picture it stands in, or some room around it.
     pub fn around_pin(&self, pin: &Item) -> Rect {

@@ -448,7 +448,7 @@ impl App {
         let Some(mut popup) = self.chrome.popup.take() else { return };
         // what is picked in the menu opens where the menu was
         let menu = if let Popup::Menu { at, .. } = &popup { Some(*at) } else { None };
-        let mut add_at = None;
+        let mut add = None;
         let ctx = self.ctx.clone();
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut run: Option<Action> = None;
@@ -479,7 +479,7 @@ impl App {
                     run = None; // the same key again
                     keep = false;
                 } else if run.is_some() {
-                    add_at = Some(self.view.to_board(area, *at));
+                    add = run.take();
                     keep = false;
                 }
                 (r.response.rect, new)
@@ -627,10 +627,11 @@ impl App {
         if keep && !escape && !outside && self.chrome.popup.is_none() {
             self.chrome.popup = Some(popup);
         }
+        if let Some(a) = add {
+            self.add_by_hand(a, area);
+        }
         if let Some(a) = run {
-            self.canvas.add_at = add_at;
             self.run(a, area);
-            self.canvas.add_at = None;
             if let (Some(menu), Some(Popup::Updates { at, .. } | Popup::Add { at, .. })) = (menu, &mut self.chrome.popup) {
                 *at = menu;
             }
@@ -1023,6 +1024,7 @@ const MOUSE: &[(&str, &str)] = &[
     ("Move a picture behind its crop", "Ctrl + drag a selected one"),
     ("Stretch", "Shift + side"),
     ("Rotate, with Ctrl in steps", "Drag outside a corner"),
+    ("Put down what was picked in the Add menu", "Click"),
     ("Write in a note", "Click it when it is selected"),
     ("Longer or shorter lines in a text", "Drag a side"),
     ("Another shape of a card, sticky or list", "Shift + side"),
