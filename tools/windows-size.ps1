@@ -81,12 +81,12 @@ foreach ($by in 0, 6, 60) {
 }
 [S]::ShowWindow($h, 3) | Out-Null; Start-Sleep 2
 foreach ($by in 0, 6, 200) {
-  $before = [S]::Text($h); [S]::Right(500, 740, $by); $after = [S]::Text($h)
+  $before = [S]::Text($h); [S]::Right(500, 690, $by); $after = [S]::Text($h)
   "right button while maximized, moved by ${by}: $before to $after"
   Expect ($before -eq $after) 'a maximized window stays as it is'
   [S]::Move(300, 100); [S]::Button(2); [S]::Button(4); Start-Sleep 1
 }
-[S]::Right(500, 740, 0); Shot 'right'; Alive 'after the right button'; Finish
+[S]::Right(500, 690, 0); Shot 'right'; Alive 'after the right button'; Finish
 
 if ($script:bad) { "$($script:bad) failed"; exit 1 }
 'All good'
