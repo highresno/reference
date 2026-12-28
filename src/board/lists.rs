@@ -29,6 +29,7 @@ impl Item {
         match &self.content {
             Content::Tasks(_) if self.name.is_empty() => crate::tasks::NAMELESS,
             Content::Calendar(_) if self.name.is_empty() => crate::calendar::NAMELESS,
+            Content::Fence(_) if self.name.is_empty() => crate::fence::NAMELESS,
             _ => &self.name,
         }
     }

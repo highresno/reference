@@ -102,6 +102,7 @@ impl App {
                 crop: FULL_CROP,
                 group: 0,
                 tie: 0,
+                fence: 0,
                 ink: 0,
                 ink_hidden: false,
             });
@@ -132,7 +133,7 @@ impl App {
         if !items.is_empty() {
             // copied from here and pasted here they keep their size
             let fit = found.into.1 || folders.is_empty() && !copied;
-            self.land((found.into.0, fit), &mut items, &mut folders);
+            self.land((found.into.0, fit), found.at, &mut items, &mut folders);
             self.doc.board.arrive(items, folders);
             self.seen_from_here();
             if first {
@@ -171,7 +172,18 @@ impl App {
     fn landing(&self, at: Pos2) -> (FolderId, bool) {
         self.doc.board.folder_at(at).map_or((self.doc.board.at(), false), |f| (f, true))
     }
-    fn land(&self, (canvas, fit): (FolderId, bool), items: &mut [Item], folders: &mut [Folder]) {
+    fn land(&self, (canvas, fit): (FolderId, bool), at: Pos2, items: &mut [Item], folders: &mut [Folder]) {
+        // dropped in a frame it is in that, where it was dropped. A frame does not lie in another
+        let fence = self.fence_here(at).filter(|_| canvas == self.doc.board.at() && !items.iter().any(Item::is_fence));
+        if let Some(fence) = fence {
+            for i in items.iter_mut().filter(|i| i.group == 0) {
+                (i.group, i.fence) = (canvas, fence);
+            }
+            for f in folders.iter_mut().filter(|f| f.parent == 0) {
+                (f.parent, f.fence) = (canvas, fence);
+            }
+            return;
+        }
         // the folder can be gone by now
         let there = canvas == 0 || self.doc.board.folder(canvas).is_some();
         self.doc.board.land(if there { canvas } else { 0 }, fit, None, items, folders);
@@ -201,7 +213,12 @@ impl App {
                     let at = self.view.to_board(area, Pos2::new(at[0] / k, at[1] / k));
                     let from = self.taken_at.or(self.doc.board.selection_bounds().map(|b| b.center()));
                     if let Some(from) = from {
+                        self.doc.board.begin();
+                        self.begin_aim();
                         self.doc.board.shift_selected(at - from);
+                        self.aim_fence(Some(at), false);
+                        self.end_fences(true);
+                        self.doc.board.commit();
                     }
                 }
             }
@@ -251,6 +268,7 @@ impl App {
         let what = match picks.as_slice() {
             [] => return,
             [one] => one.item.title().to_string(),
+            [frame, ..] if self.doc.board.selected_fence() == Some(frame.item.id) => frame.item.title().to_string(),
             many => format!("{} items", many.len()),
         };
         // a vector stays a vector and a video a video, so the drawing cannot be part of the file
@@ -341,7 +359,7 @@ impl App {
             if !into.1 {
                 self.stick_alone(&mut items);
             }
-            self.land(into, &mut items, &mut folders);
+            self.land(into, at, &mut items, &mut folders);
             self.doc.board.add(items, folders);
             self.seen_from_here();
             return;

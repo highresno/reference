@@ -14,6 +14,7 @@ mod draw;
 mod dropper;
 mod explorer;
 mod export;
+mod fence;
 mod files;
 mod folderview;
 mod gpu;

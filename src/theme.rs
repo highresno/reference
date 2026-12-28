@@ -163,6 +163,7 @@ pub mod icon {
     pub const TASKS: char = '\u{e027}';
     pub const PALETTE: char = '\u{e028}';
     pub const CALENDAR: char = '\u{e029}';
+    pub const FRAME: char = '\u{e02a}';
 }
 
 pub fn install_fonts(ctx: &egui::Context) {

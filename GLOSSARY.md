@@ -40,8 +40,12 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Group | `Action::Group`, `Item::tie`, `Folder::tie` | src/board/ties.rs | G. Things that are picked and moved together, as in the first version |
 | Put in a folder | `Action::Fold` | src/board/folders.rs | Ctrl+G. Was "Group in a folder" |
 | Ungroup | `Action::Ungroup` | src/app.rs | Ctrl+Alt+G. Dissolves the group, or else the folder |
+| Frame | `Content::Fence`, `Item::fence`, `Folder::fence` | src/board/fences.rs, src/fence.rs | A line around things that is always exactly around them. "Fence" in the code, because `Frame` is a picture on the screen or in a video there. Goes away with the last thing in it |
+| Frame selection, Frame this | `Action::Enclose` | src/board/fences.rs | In the right-click menu. "Frame" in the menu for adding is an empty one, `Action::AddFence` |
+| Take out of frame | `Action::TakeOut` | src/board/fences.rs | Beside the frame. Dragging it out does the same |
+| Remove frame | `Action::Delete` | src/board.rs | X on a frame takes only the line. With what is in it: "Delete with contents", `Action::DeleteInside` |
 | Move | `Action::Move` | src/transform.rs | M. Was G, as in Create, until G became Group |
-| Frame around the selection | `Handles`, `Grip` | src/handles.rs | A thin line whose points come near the pointer. Scale, crop, stretch and turn |
+| Frame around the selection (not a Frame) | `Handles`, `Grip` | src/handles.rs | A thin line whose points come near the pointer. Scale, crop, stretch and turn |
 | Slide | `Kind::Slide` | src/transform.rs | Ctrl + drag. A cropped picture moves behind its crop, which stands still on the board |
 | Media panel | `Panel`, `Action::Panel` | src/panel.rs | N. Dragged by its edge, and far enough in it is gone |
 | Solo | `Solo` | src/app.rs | As in Create. New items join it; ending it goes back to the view before |

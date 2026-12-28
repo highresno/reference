@@ -14,12 +14,14 @@ pub const GAP: f32 = 16.0;
 const HISTORY_LIMIT: usize = 300;
 
 mod drawn;
+mod fences;
 mod folders;
 mod lists;
 mod noted;
 mod pack;
 mod ties;
 pub use drawn::Place;
+pub use fences::Fence;
 pub use folders::{Fan, Folder, FolderId, Folders, Lens, Unit};
 
 pub type ItemId = u64;
@@ -81,6 +83,8 @@ pub enum Content {
     /// Things to do. Its name is the name of the item.
     Tasks(crate::tasks::Tasks),
     Calendar(crate::calendar::Calendar),
+    /// A line around other things. Its name is the name of the item.
+    Fence(Fence),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,6 +110,9 @@ pub struct Item {
     /// The group it is in, 0 = none.
     #[serde(default)]
     pub tie: ties::Tie,
+    /// The frame it lies in, 0 = none.
+    #[serde(default)]
+    pub fence: ItemId,
     /// What is drawn on it, 0 = nothing.
     #[serde(default)]
     pub ink: InkId,
@@ -143,9 +150,7 @@ impl Item {
     pub fn media(&self) -> Option<&str> {
         match &self.content {
             Content::Media(h) => Some(h),
-            Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) => {
-                None
-            }
+            _ => None,
         }
     }
     pub fn cropped(&self) -> bool {
@@ -211,6 +216,7 @@ impl Board {
         let old = folders::tiles_of_old(&items, &mut folders);
         let next_id = items.iter().map(|i| i.id.max(i.group).max(i.tie)).chain(folders.iter().map(|f| f.id.max(f.tie))).max().unwrap_or(0) + 1;
         let mut b = Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), folders: Arc::new(folders), next_id, ..Default::default() };
+        fences::tidy(&mut b.items, &mut b.folders, false);
         folders::tidy(&mut b.items, &mut b.folders);
         b.refresh();
         b.pile_again(&piles);
@@ -249,10 +255,13 @@ impl Board {
         self.next_id
     }
     pub fn commit(&mut self) {
-        if let Some(before) = self.pending.take()
-            && self.differs(&before)
-        {
-            self.push(before);
+        if let Some(before) = self.pending.take() {
+            if self.fences_unsettled() {
+                self.change_now(|_, _| {});
+            }
+            if self.differs(&before) {
+                self.push(before);
+            }
         }
     }
     fn differs(&self, from: &Step) -> bool {
@@ -350,21 +359,31 @@ impl Board {
         Arc::make_mut(&mut after.items).extend(new.iter().cloned());
         Arc::make_mut(&mut after.folders).extend(new_folders.iter().cloned());
         self.push(before);
+        self.pending = Some(after);
         self.change_now(|items, folders| {
             items.extend(new);
             folders.extend(new_folders);
         });
-        self.pending = Some(after);
     }
     fn change_now(&mut self, change: impl FnOnce(&mut Vec<Arc<Item>>, &mut Vec<Folder>)) {
         change(Arc::make_mut(&mut self.items), Arc::make_mut(&mut self.folders));
         noted::follow(Arc::make_mut(&mut self.items));
+        fences::tidy(&mut self.items, &mut self.folders, self.pending.is_some());
         folders::tidy(&mut self.items, &mut self.folders);
         self.refresh();
         self.revision += 1;
     }
+    /// Of a frame only the line goes: what is in it stays.
     pub fn delete_selected(&mut self) {
-        let gone = self.selection.clone();
+        let stays: Vec<Unit> = self.selected_fences().into_iter().flat_map(|f| self.inside(f)).copied().collect();
+        let stays = self.ids_of(&stays);
+        self.delete(&self.selection - &stays);
+    }
+    /// What is in a selected frame goes too.
+    pub fn delete_inside(&mut self) {
+        self.delete(self.selection.clone());
+    }
+    fn delete(&mut self, gone: HashSet<ItemId>) {
         self.edit(|items| items.retain(|i| !gone.contains(&i.id)));
         self.selection.clear();
     }
@@ -397,6 +416,7 @@ impl Board {
         } else {
             self.selection.extend(ids);
         }
+        self.drop_parted();
     }
 
     /// Around everything on the canvas we are at.
@@ -419,10 +439,14 @@ impl Board {
     }
     /// The selected media as tall as the middle one of them.
     pub fn same_height(&mut self) {
-        let notes: HashSet<ItemId> = self.items.iter().filter(|i| i.media().is_none()).map(|i| i.id).collect();
-        let mut order = in_rows(self.to_arrange().into_iter().filter(|i| !notes.contains(&i.id)).collect());
-        let row = middle_height(order.iter().map(|i| i.bounds().height()));
-        for i in &mut order {
+        let things = self.to_arrange();
+        // of several things a frame is one, and that keeps its size
+        let whole: HashSet<ItemId> = things.iter().filter(|i| i.is_fence()).map(|i| i.id).collect();
+        let in_whole = |i: &Item| whole.contains(&i.id) || whole.contains(&i.fence);
+        let scales = |i: &Item| !in_whole(i) && self.get(i.id).is_none_or(|i| i.media().is_some());
+        let mut order = in_rows(things.into_iter().filter(|i| scales(i) || in_whole(i)).collect());
+        let row = middle_height(order.iter().filter(|i| scales(i)).map(|i| i.bounds().height()));
+        for i in order.iter_mut().filter(|i| scales(i)) {
             let k = row / i.bounds().height().max(1e-3);
             i.sx *= k;
             i.sy *= k;
@@ -432,7 +456,7 @@ impl Board {
     fn lay_out(&mut self, mut order: Vec<Item>) {
         // sizes may have changed on the way here: it stays around the middle of where everything was
         let Some(area) = union(order.iter().filter_map(|i| self.place_of(if self.folder(i.id).is_some() { Unit::Folder(i.id) } else { Unit::Item(i.id) }))) else { return };
-        layout_rows(&mut order, area.center());
+        fences::as_wholes(&mut order, |o| layout_rows(o, area.center()));
         self.put(&order.into_iter().map(|i| (i.id, i)).collect());
     }
 }
@@ -498,6 +522,7 @@ pub fn test_item(id: ItemId, x: f32, y: f32) -> Item {
         crop: FULL_CROP,
         group: 0,
         tie: 0,
+        fence: 0,
         ink: 0,
         ink_hidden: false,
     }

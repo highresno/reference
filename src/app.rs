@@ -238,6 +238,7 @@ impl App {
         }
         self.canvas.tasks.let_go();
         let day = self.canvas.calendars.let_go();
+        self.end_fences(keep);
         let to = self.canvas.drop_to.take();
         if keep {
             if let Some(day) = day {
@@ -341,10 +342,13 @@ impl App {
     pub fn why_not(&self, a: Action) -> bool {
         match a {
             Action::AddTask if self.chosen_note().is_some() => true,
+            Action::AddTask if self.doc.board.selected_fence().is_some() => true,
             Action::WriteNote => self.chosen_note().is_some(),
             Action::AddTask => self.chosen_list().or(self.chosen_calendar()).is_some(),
             Action::HideDone | Action::ClearDone => self.chosen_list().is_some(),
             Action::Today => self.chosen_calendar().is_some(),
+            Action::TakeOut => self.doc.board.can_take_out(),
+            Action::SelectInside | Action::DeleteInside => self.doc.board.selected_fence().is_some(),
             _ => !crate::keymap::command(a).selection || !self.doc.board.selection.is_empty(),
         }
     }
@@ -358,6 +362,7 @@ impl App {
             self.say("Select something first");
             return;
         }
+        self.finish_fence();
         // saving does not interrupt writing
         if !matches!(a, Save | WriteNote) {
             self.finish_note();
@@ -434,6 +439,19 @@ impl App {
                 self.doc.board.selection = ids;
             }
             Delete => self.doc.board.delete_selected(),
+            DeleteInside => self.doc.board.delete_inside(),
+            SelectInside => self.doc.board.select_inside(),
+            TakeOut => _ = self.doc.board.take_out(),
+            Enclose => {
+                if !self.doc.board.enclose() {
+                    self.say("Select something that is not a frame already");
+                }
+            }
+            AddFence => {
+                let at = self.spot_for_new(area);
+                let size = crate::fence::NEW / self.view.target().zoom.max(1e-4);
+                self.doc.board.add_fence(at, size);
+            }
             Duplicate => {
                 self.doc.board.begin();
                 self.doc.board.duplicate_selected();
@@ -514,6 +532,7 @@ impl App {
                 }
             }
             WriteNote => {}
+            AddTask if let Some(f) = self.doc.board.selected_fence() => self.write_fence(f),
             Draw => self.hold(Tool::Pen),
             Erase => self.hold(Tool::Eraser),
             HideInk => {
@@ -550,6 +569,8 @@ impl App {
                 }
                 if let Some(f) = self.doc.board.selected_folder() {
                     self.ask_folder_name(f);
+                } else if let Some(fence) = self.doc.board.selected_fence() {
+                    self.write_fence(fence);
                 } else if let Some(list) = self.chosen_list() {
                     self.write_task(area, list, crate::tasks::NAME, crate::tasks::Caret::End);
                 } else if let Some(note) = self.chosen_note() {
@@ -579,7 +600,7 @@ impl App {
                     _ => 8.0,
                 };
                 // 100% = one pixel of the picture on one pixel of the screen
-                let of = self.doc.board.selected().next().map(|i| i.sx.abs()).filter(|s| *s > 0.0).unwrap_or(1.0);
+                let of = self.doc.board.selected().find(|i| !i.is_fence()).map(|i| i.sx.abs()).filter(|s| *s > 0.0).unwrap_or(1.0);
                 let at = match self.doc.board.selection_bounds() {
                     Some(b) => self.view.to_screen(area, b.center()),
                     None => self.ctx.pointer_latest_pos().filter(|p| area.contains(*p)).unwrap_or(area.center()),
@@ -756,7 +777,7 @@ impl App {
     fn next_item(&mut self, area: Rect, on: bool) {
         // with one item alone on screen the next one takes its place
         let alone = self.solo.as_ref().is_some_and(|s| s.items.len() == 1);
-        let order = self.doc.board.reading_order(|i| !i.is_pin() && (alone || self.shown(i.id)) && i.group == self.doc.board.at());
+        let order = self.doc.board.reading_order(|i| !i.is_pin() && !i.is_fence() && (alone || self.shown(i.id)) && i.group == self.doc.board.at());
         if order.is_empty() {
             return;
         }

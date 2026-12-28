@@ -49,6 +49,10 @@ pub mod label {
     pub const ADD_EVENT: &str = "Add event";
     pub const ADD_TEXT: &str = "Add text";
     pub const COPY_TEXT: &str = "Copy as text";
+    pub const FRAME_THIS: &str = "Frame this";
+    pub const REMOVE_FRAME: &str = "Remove frame";
+    pub const SELECT_CONTENTS: &str = "Select contents";
+    pub const DELETE_CONTENTS: &str = "Delete with contents";
     pub const RESET_KEYS: &str = "Reset all";
     pub const UNDO: &str = "Undo";
     pub const DRAW_ON: &str = "Draw on it";
@@ -69,7 +73,12 @@ enum Popup {
 /// What can be added to the board, in the order of the menu for it. A new kind of thing is a line here.
 const ADD: &[&[(Action, char, &str)]] = &[
     &[(Action::Note, icon::CARD, "Card"), (Action::AddSticky, icon::STICKY, "Sticky"), (Action::AddText, icon::TEXT, "Text"), (Action::AddPin, icon::SPOT, "Pin")],
-    &[(Action::AddTaskList, icon::TASKS, "Task list"), (Action::AddCalendar, icon::CALENDAR, "Calendar"), (Action::PickColors, icon::PALETTE, "Palette")],
+    &[
+        (Action::AddTaskList, icon::TASKS, "Task list"),
+        (Action::AddCalendar, icon::CALENDAR, "Calendar"),
+        (Action::PickColors, icon::PALETTE, "Palette"),
+        (Action::AddFence, icon::FRAME, "Frame"),
+    ],
 ];
 
 /// A key that was pressed for one command but belongs to another.
@@ -680,17 +689,21 @@ impl App {
             &[Draw, HideInk, ClearInk, WipeKeep, WipeAll],
             &[Copy, CopyImage, CopyPlain, CopyInk, CopyFile, CopyOutlines],
             &[Focus, Solo, Crop, TaskAbout, EventAbout],
-            &[Group, Fold, MoveOut, Ungroup, Arrange],
+            &[Group, Enclose, TakeOut, Fold, MoveOut, Ungroup, Arrange],
             &[Rename, Reveal, Relink, OpenLink],
             &[RemoveColor, Delete],
         ];
-        let list: &[&[Action]] = &[&[TickTask, GoToPicture, UnlinkPicture, RemoveTask], &[AddTask, HideDone, ClearDone], &[Copy, Focus, Rename], &[MoveOut, Ungroup], &[Delete]];
-        let note: &[&[Action]] = &[&[WriteNote], &[Copy, Focus, OpenLink], &[MoveOut, Ungroup], &[Delete]];
-        let calendar: &[&[Action]] = &[&[WriteEvent, GoToPicture, UnlinkPicture, RemoveEvent], &[AddTask, Today], &[Copy, Focus, Rename], &[MoveOut, Ungroup], &[Delete]];
-        let folder: &[&[Action]] = &[&[OpenFolder, MoveOut, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
+        let list: &[&[Action]] =
+            &[&[TickTask, GoToPicture, UnlinkPicture, RemoveTask], &[AddTask, HideDone, ClearDone], &[Copy, Focus, Rename], &[Enclose, TakeOut, MoveOut, Ungroup], &[Delete]];
+        let note: &[&[Action]] = &[&[WriteNote], &[Copy, Focus, OpenLink], &[Enclose, TakeOut, MoveOut, Ungroup], &[Delete]];
+        let calendar: &[&[Action]] =
+            &[&[WriteEvent, GoToPicture, UnlinkPicture, RemoveEvent], &[AddTask, Today], &[Copy, Focus, Rename], &[Enclose, TakeOut, MoveOut, Ungroup], &[Delete]];
+        let folder: &[&[Action]] = &[&[OpenFolder, Enclose, TakeOut, MoveOut, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
+        let fence: &[&[Action]] = &[&[Rename, SelectInside], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Fold, MoveOut, Ungroup], &[DeleteInside, Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
         let selected: Vec<_> = self.doc.board.selected().collect();
+        let fenced = self.doc.board.selected_fence();
         if *more && row(ui, t, label::BACK, "", true, false).clicked() {
             *more = false;
         }
@@ -701,6 +714,8 @@ impl App {
             rest
         } else if self.doc.board.selected_folder().is_some() {
             folder
+        } else if fenced.is_some() {
+            fence
         } else if self.chosen_list().is_some() {
             list
         } else if self.chosen_note().is_some() {
@@ -717,6 +732,10 @@ impl App {
             Ungroup => self.doc.board.grouped() || self.doc.board.selected_units().iter().any(|u| matches!(u, Unit::Folder(_))),
             MoveOut => self.doc.board.at() != 0,
             Group => self.doc.board.can_tie(),
+            Enclose => self.doc.board.can_enclose(),
+            TakeOut => self.doc.board.can_take_out(),
+            SelectInside | DeleteInside => selected.len() > 1,
+            Copy | Focus | Solo if fenced.is_some() => selected.len() > 1,
             Fold | Arrange | SameHeight if !selected.is_empty() => selected.len() > 1,
             CopyOutlines => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| m.ext.starts_with("svg")),
             Relink => selected.len() == 1 && self.doc.media(selected[0]).is_some_and(|m| self.doc.store.missing(&m)),
@@ -772,6 +791,10 @@ impl App {
                     Delete if tasks.is_some() => label::DELETE_LIST,
                     Delete if self.chosen_note().is_some() => label::DELETE_NOTE,
                     WriteNote => label::WRITE,
+                    Delete if fenced.is_some() => label::REMOVE_FRAME,
+                    DeleteInside => label::DELETE_CONTENTS,
+                    SelectInside => label::SELECT_CONTENTS,
+                    Enclose if self.doc.board.selected_units().len() == 1 => label::FRAME_THIS,
                     a => command(*a).name,
                 };
                 let news = self.updates.as_ref().filter(|_| *a == Updates).and_then(|u| u.status());
@@ -802,6 +825,7 @@ impl App {
                         Content::Drawing(_) => "drawing",
                         Content::Tasks(_) => "tasks",
                         Content::Calendar(_) => "calendar",
+                        Content::Fence(_) => "frame",
                         _ => i.note().map_or("", crate::notes::Kind::name),
                     }
                     .into()

@@ -653,7 +653,8 @@ impl App {
         let stroke = Arc::new(live.stroke.clone());
         let id = line.on.filter(|i| self.doc.board.get(*i).is_some()).unwrap_or_else(|| {
             let id = self.doc.board.new_id();
-            let new = Item { group: self.doc.board.at(), ..Item::drawing(id, stroke.shape().bounds) };
+            let new = Item::drawing(id, stroke.shape().bounds);
+            let new = Item { group: self.doc.board.at(), fence: self.fence_here(new.centre()).unwrap_or(0), ..new };
             self.doc.board.add(vec![new], vec![]);
             id
         });

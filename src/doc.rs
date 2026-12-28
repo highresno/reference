@@ -115,6 +115,7 @@ impl App {
 
     /// Nothing half done: the note is written, what is being moved lies where it is, what has arrived is on the board.
     pub fn settle_everything(&mut self) {
+        self.finish_fence();
         self.finish_note();
         self.put_pen_away();
         self.finish_writing();

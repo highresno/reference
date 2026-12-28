@@ -18,8 +18,9 @@ impl Board {
     fn ties(&self, units: &[Unit]) -> HashSet<Tie> {
         units.iter().map(|u| self.tie_of(*u)).filter(|t| *t != 0).collect()
     }
-    /// `ids` and everything grouped with them.
+    /// `ids`, everything grouped with them, and what lies in the frames among all that.
     pub fn with_group(&self, mut ids: HashSet<ItemId>) -> HashSet<ItemId> {
+        self.add_inside(&mut ids);
         let ties = self.ties(&self.units(&ids));
         if ties.is_empty() {
             return ids;
@@ -28,6 +29,7 @@ impl Board {
         for f in self.folders.iter().filter(|f| ties.contains(&f.tie)) {
             ids.extend(self.members(f.id));
         }
+        self.add_inside(&mut ids);
         ids
     }
     /// Something selected is in a group.

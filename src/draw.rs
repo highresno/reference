@@ -49,8 +49,13 @@ impl App {
             }
             let dim = self.dim(u);
             // pins lie above it all
-            if !self.doc.board.get(u.id()).is_some_and(Item::is_pin) {
-                self.draw_unit(&faded(&painter, dim), f, u, Lens::SAME);
+            match self.doc.board.get(u.id()).cloned() {
+                Some(i) if i.is_pin() => {}
+                Some(i) if i.is_fence() => {
+                    let i = self.glided(&i);
+                    self.draw_item(&faded(&painter, dim), f, &i);
+                }
+                _ => self.draw_unit(&faded(&painter, dim), f, u, Lens::SAME),
             }
         }
         self.draw_new_line(&painter, f);
@@ -59,6 +64,7 @@ impl App {
         } else {
             self.draw_overlay(&painter, area, over, cropping, t);
         }
+        self.draw_fence_names(&painter, area, t);
         self.draw_pins(&painter, area, t);
         self.draw_lifted(&painter, area, t);
         self.draw_day_aim(&painter, f);
@@ -183,7 +189,8 @@ impl App {
         if let Some(c) = self.canvas.drop_to.filter(|f| self.doc.board.on(self.doc.board.at()).contains(&Unit::Folder(*f))).and_then(|f| self.outline_of(Unit::Folder(f))) {
             outline(screen(c), 2.0, t.accent);
         }
-        let units = self.doc.board.selected_units();
+        // a frame speaks for what is in it
+        let units: Vec<Unit> = self.doc.board.selected_units().into_iter().filter(|u| !self.doc.board.is_selected(self.doc.board.fence_of(*u))).collect();
         if units.len() > 1 {
             for c in units.into_iter().filter(|u| self.unit_shown(*u)).filter_map(|u| self.outline_of(u)) {
                 outline(screen(c), 1.0, t.accent.gamma_multiply(0.6));

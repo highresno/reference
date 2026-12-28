@@ -3,7 +3,7 @@
 //! folder itself lies. A `Lens` says where something inside is seen when the tile is looked into.
 
 use super::ties::Tie;
-use super::{Board, GAP, Item, ItemId, Items, in_rows, middle_height, pack, union};
+use super::{Board, GAP, Item, ItemId, Items, fences, in_rows, middle_height, pack, union};
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -56,6 +56,9 @@ pub struct Folder {
     /// The kind of pile the tile was made for.
     #[serde(default)]
     pub piled: u8,
+    /// The frame it lies in, 0 = none.
+    #[serde(default)]
+    pub fence: ItemId,
 }
 impl Folder {
     pub fn tile(&self) -> Rect {
@@ -135,6 +138,8 @@ pub(super) struct Layout {
     members: HashMap<FolderId, HashSet<ItemId>>,
     piles: HashMap<FolderId, Vec<ItemId>>,
     fans: HashMap<FolderId, Fan>,
+    /// What lies in each frame.
+    pub(super) fences: HashMap<ItemId, Vec<Unit>>,
 }
 
 /// Something is being moved.
@@ -146,7 +151,7 @@ pub(super) struct Hold {
 }
 
 /// The folders around something in `group`, outermost first.
-fn path(folders: &[Folder], group: FolderId) -> Vec<FolderId> {
+pub(super) fn path(folders: &[Folder], group: FolderId) -> Vec<FolderId> {
     let mut out = vec![];
     let mut at = group;
     while at != 0 && out.len() < DEEPEST {
@@ -313,7 +318,7 @@ fn free_name(folders: &[Folder]) -> String {
 }
 
 /// The place for something of this size nearest to `near` that covers nothing: there, or beside or below one of `others`.
-fn free_spot(others: &[Rect], size: Vec2, near: Pos2) -> Rect {
+pub(super) fn free_spot(others: &[Rect], size: Vec2, near: Pos2) -> Rect {
     let there = Rect::from_center_size(near, size);
     let clear = |r: &Rect| !others.iter().any(|o| o.intersects(r.expand(GAP * 0.5)));
     if clear(&there) {
@@ -366,6 +371,8 @@ impl Board {
                 (f.w, f.h) = shape(f).into();
             }
         }
+        fences::fit(&mut self.items, &self.folders);
+        self.fences_in(&mut l);
         for i in self.items.iter() {
             grow(&mut l.contents, i.group, i.bounds());
         }
@@ -383,7 +390,7 @@ impl Board {
     /// The first picture in a folder and those that are most like it in shape, or a pile of wide and tall ones is not
     /// one. The ones in folders in it only when it has none of its own.
     fn pile_of(&self, l: &Layout, f: FolderId) -> Vec<ItemId> {
-        let mut own: Vec<&Arc<Item>> = l.members.get(&f).into_iter().flatten().map(|i| &self.items[l.index[i]]).collect();
+        let mut own: Vec<&Arc<Item>> = l.members.get(&f).into_iter().flatten().map(|i| &self.items[l.index[i]]).filter(|i| !i.is_fence()).collect();
         let row = middle_height(own.iter().map(|i| i.bounds().height()));
         own.sort_by(|a, b| {
             let key = |i: &Item| (rank(i), i.group != f);
@@ -559,7 +566,7 @@ impl Board {
     /// Items and stand-ins as they are to be now. They stay on the canvas they are on.
     pub fn put(&mut self, new: &HashMap<u64, Item>) {
         let new = &self.stick_moved(new);
-        let same = |i: &Item| new.get(&i.id).is_none_or(|n| Item { group: i.group, ..n.clone() } == *i);
+        let same = |i: &Item| new.get(&i.id).is_none_or(|n| Item { group: i.group, fence: i.fence, ..n.clone() } == *i);
         if self.items.iter().all(|i| same(i)) && self.folders.iter().filter(|f| new.contains_key(&f.id)).all(|f| same(&stand_in(f))) {
             return;
         }
@@ -590,6 +597,9 @@ impl Board {
         if units.is_empty() || matches!(units[..], [Unit::Folder(_)]) {
             return false;
         }
+        // made of things in one frame it lies there too
+        let fences: HashSet<ItemId> = units.iter().filter(|u| !self.is_pin(**u)).map(|u| self.fence_of(*u)).collect();
+        let fence = fences.iter().next().copied().filter(|f| fences.len() == 1 && !self.selection.contains(f)).unwrap_or(0);
         let id = self.new_id();
         let mut inside: Vec<Item> = in_rows(units.iter().filter(|u| !self.is_pin(**u)).filter_map(|u| self.stand_in(*u)).collect());
         let height = inside.iter().map(|i| i.bounds().height()).sum::<f32>() / inside.len().max(1) as f32;
@@ -598,9 +608,9 @@ impl Board {
         // picked from here and there: gathered, or they would be specks on a large canvas
         let others: Vec<Rect> = self.on(self.at()).iter().filter(|u| !units.contains(u) && !self.is_pin(**u)).filter_map(|u| self.place_of(*u)).collect();
         if others.iter().any(|o| o.intersects(all.shrink(GAP))) {
-            super::layout_rows(&mut inside, all.center());
+            fences::as_wholes(&mut inside, |o| super::layout_rows(o, all.center()));
         }
-        let mut folder = Folder { id, name: free_name(&self.folders), parent: self.at(), piled: PILED, ..Default::default() };
+        let mut folder = Folder { id, name: free_name(&self.folders), parent: self.at(), piled: PILED, fence, ..Default::default() };
         folder.set_tile(Rect::from_min_size(first, Vec2::splat(height)));
         let inside: HashMap<u64, Item> = inside.into_iter().map(|i| (i.id, i)).collect();
         let began = self.pending.is_none();
@@ -633,7 +643,11 @@ impl Board {
         self.begin();
         for id in gone {
             let units = self.on(id).to_vec();
+            // what was in it takes its place in a frame
+            let fence = self.folder(id).map_or(0, |f| f.fence);
+            let free: Vec<Unit> = units.iter().copied().filter(|u| self.fence_of(*u) == 0 && !self.get(u.id()).is_some_and(Item::is_fence)).collect();
             self.send(&units, self.at(), None);
+            self.set_fence(&free, fence);
         }
         if began {
             self.commit();
@@ -688,14 +702,16 @@ impl Board {
     fn close_ranks(&self, canvas: FolderId, things: &mut [Item], fit: bool) {
         let there: Vec<Rect> = self.on(canvas).iter().filter_map(|u| self.place_of(*u)).collect();
         let pictures: Vec<Rect> = self.items.iter().filter(|i| i.group == canvas && i.media().is_some()).map(|i| i.bounds()).collect();
-        for i in things.iter_mut().filter(|i| fit && (i.media().is_some() || self.folder(i.id).is_some())) {
-            let k = pack::as_large_as(&pictures, i.bounds().size());
-            (i.sx, i.sy) = (i.sx * k, i.sy * k);
-        }
-        let sizes: Vec<Vec2> = things.iter().map(|i| i.bounds().size()).collect();
-        for (i, c) in things.iter_mut().zip(pack::pack(&there, &sizes)) {
-            i.set_centre(c);
-        }
+        fences::as_wholes(things, |things| {
+            for i in things.iter_mut().filter(|i| fit && (i.media().is_some() || self.folder(i.id).is_some())) {
+                let k = pack::as_large_as(&pictures, i.bounds().size());
+                (i.sx, i.sy) = (i.sx * k, i.sy * k);
+            }
+            let sizes: Vec<Vec2> = things.iter().map(|i| i.bounds().size()).collect();
+            for (i, c) in things.iter_mut().zip(pack::pack(&there, &sizes)) {
+                i.set_centre(c);
+            }
+        });
     }
     /// Move things to another canvas, to exactly these places.
     pub fn carry(&mut self, units: &[Unit], to: FolderId, places: &HashMap<u64, Item>) {
@@ -756,6 +772,9 @@ impl Board {
             there.insert(i.id, id);
             i.id = id;
         }
+        // a frame that did not come along is no more theirs than a folder
+        let fence = |old: ItemId| there.get(&old).copied().unwrap_or(if same { old } else { 0 });
+        items.iter_mut().map(|i| &mut i.fence).chain(folders.iter_mut().map(|f| &mut f.fence)).filter(|f| **f != 0).for_each(|f| *f = fence(*f));
         // tasks, events and pins are about the copy of their picture, when that came along
         for i in &mut items {
             if let super::Content::Pin(p) = &mut i.content {
@@ -798,12 +817,22 @@ impl Board {
     pub(super) fn to_arrange(&self) -> Vec<Item> {
         let units = match self.selected_folder() {
             Some(f) => self.on(f).to_vec(),
+            None if let Some(f) = self.selected_fence() => self.inside(f).to_vec(),
             None if self.selection.len() > 1 => self.selected_units(),
-            // notes stay where they were written
-            None => self.on(self.at()).iter().filter(|u| if let Unit::Item(i) = u { self.get(*i).is_some_and(|i| i.media().is_some()) } else { true }).copied().collect(),
+            // notes stay where they were written, but in a frame everything comes along with that
+            None => self
+                .on(self.at())
+                .iter()
+                .filter(|u| if let Unit::Item(i) = u { self.get(*i).is_some_and(|i| i.media().is_some() || i.is_fence() || i.fence != 0) } else { true })
+                .copied()
+                .collect(),
         };
         // a pin lies where its picture does
-        units.into_iter().filter_map(|u| self.stand_in(u)).filter(|i| !i.is_pin()).collect()
+        let mut things: Vec<Item> = units.into_iter().filter_map(|u| self.stand_in(u)).collect();
+        let fences: HashSet<ItemId> = things.iter().filter(|i| i.is_fence()).map(|i| i.id).collect();
+        // but a free one in a frame comes along with that
+        things.retain(|i| !i.is_pin() || fences.contains(&i.fence));
+        things
     }
 }
 
@@ -828,6 +857,7 @@ fn stand_in(f: &Folder) -> Item {
         crop: super::FULL_CROP,
         group: f.parent,
         tie: f.tie,
+        fence: f.fence,
         ink: 0,
         ink_hidden: false,
     }
@@ -835,7 +865,7 @@ fn stand_in(f: &Folder) -> Item {
 fn put(items: &mut [Arc<Item>], folders: &mut [Folder], new: &HashMap<u64, Item>) {
     for i in items {
         if let Some(n) = new.get(&i.id) {
-            *i = Arc::new(Item { group: i.group, ..n.clone() });
+            *i = Arc::new(Item { group: i.group, fence: i.fence, ..n.clone() });
         }
     }
     for f in folders {

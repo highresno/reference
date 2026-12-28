@@ -144,6 +144,7 @@ pub struct Canvas {
     pub menu_colour: Option<(ItemId, usize)>,
     pub tasks: crate::tasks::Hand,
     pub calendars: crate::calendar::Hand,
+    pub fences: crate::fence::Fences,
 }
 
 impl Canvas {
@@ -208,10 +209,12 @@ impl App {
         self.watch_calendars(area, over && !self.pen.up());
         self.watch_tasks(area, over && !self.pen.up());
         self.watch_notes(area, over && !self.pen.up());
+        self.watch_fences(over && !self.pen.up());
         self.draw(ui, area, over);
         self.note_editor(area);
         self.task_editor(area);
         self.event_editor(area);
+        self.fence_editor(area);
     }
     /// The right button is for the menu also on the text that is written on a card.
     fn menu_on_text(&self, area: Rect) -> bool {
@@ -236,7 +239,7 @@ impl App {
             return;
         }
         // while a note is written only saving gets through: Esc and letters belong to the note
-        let writing = self.written_in().is_some() || self.ctx.egui_wants_keyboard_input();
+        let writing = self.written_in().is_some() || self.canvas.fences.writes() || self.ctx.egui_wants_keyboard_input();
         let mut events = self.ctx.input(|i| i.events.clone());
         events.append(&mut self.tabs);
         let mut events = std::collections::VecDeque::from(events);
@@ -499,7 +502,7 @@ impl App {
                     board
                         .on(board.at())
                         .iter()
-                        .filter(|u| !t.start.contains_key(&u.id()) && self.unit_shown(**u))
+                        .filter(|u| !t.start.contains_key(&u.id()) && self.unit_shown(**u) && !board.get(u.id()).is_some_and(Item::is_fence))
                         .filter_map(|u| board.place_of(*u))
                         .filter(|b| b.intersects(seen))
                         .collect()
@@ -512,6 +515,9 @@ impl App {
                     self.doc.board.let_go();
                 }
                 let o = t.at(world, held, &others, REACH / self.view.now.zoom);
+                if t.kind == Kind::Move && !t.waiting {
+                    self.begin_aim();
+                }
                 self.doc.board.put(&o.items);
                 if let Some((frame, grip)) = t.hold {
                     self.point_with(t.turned_frame().unwrap_or(frame), grip, world, true);
@@ -523,11 +529,20 @@ impl App {
                 let at = if t.modal { self.doc.board.selection_bounds().map(|b| b.center()) } else { Some(world) };
                 let aims = t.kind == Kind::Move && t.number().is_none() && !t.waiting;
                 self.canvas.drop_to = at.filter(|_| aims).and_then(|at| self.path_at(p).or_else(|| self.doc.board.folder_at(at)));
+                if t.kind == Kind::Move && !t.waiting {
+                    // over a folder it is on its way out of the frame
+                    let aside = self.canvas.drop_to.is_some_and(|f| f != self.doc.board.at());
+                    let at = if t.modal || t.number().is_some() { self.doc.board.selection_bounds().map(|b| b.center()) } else { Some(world) };
+                    self.aim_fence(at, aside);
+                } else {
+                    self.fences_as_before();
+                }
                 self.canvas.guides = o.guides;
                 self.canvas.label = Some(o.label);
                 self.canvas.calendars.forget_day();
                 if aims && self.canvas.drop_to.is_none() && self.aim_day(area, p, &t) {
                     // they show on the day and stay where they are
+                    self.fences_as_before();
                     self.doc.board.put(&t.start.iter().map(|(id, i)| (*id, (**i).clone())).collect());
                     self.canvas.guides.clear();
                     self.canvas.label = None;
@@ -616,6 +631,8 @@ impl App {
                 let rect = Rect::from_two_pos(from, world);
                 let board = &self.doc.board;
                 let hit = |u: &Unit| match u {
+                    // a frame is caught whole, or only what is in it is
+                    Unit::Item(i) if let Some(f) = board.get(*i).filter(|i| i.is_fence()) => rect.contains_rect(f.bounds()),
                     Unit::Item(i) => board.get(*i).is_some_and(|i| touches(i, rect)),
                     u => board.place_of(*u).is_some_and(|r| r.intersects(rect)),
                 };
@@ -641,6 +658,10 @@ impl App {
                         return;
                     }
                     if !add && !matches!(grip, Some(Grip::Scale(_))) && self.click_note(area, item, at) {
+                        return;
+                    }
+                    if let Some(fence) = self.writes_fence_at(at).filter(|_| !add) {
+                        self.write_fence(fence);
                         return;
                     }
                     if let Some(c) = self.colour_under(area, at).filter(|_| !add) {
@@ -733,6 +754,9 @@ impl App {
                 if right {
                     self.canvas.gesture = Gesture::Right(self.start_window_drag(p));
                     return;
+                }
+                if left {
+                    self.finish_fence();
                 }
                 // the writing ends with this, and then things may lie elsewhere
                 use crate::calendar::Spot as Place;
@@ -838,16 +862,16 @@ impl App {
         };
         corners.map(Handles::new)
     }
-    /// A folder alone is never turned.
+    /// A folder or a frame alone is never turned.
     pub fn selection_turns(&self) -> bool {
-        !matches!(self.doc.board.selected_units()[..], [Unit::Folder(_)])
+        !matches!(self.doc.board.selected_units()[..], [Unit::Folder(_)]) && self.doc.board.selected_fence().is_none()
     }
     pub fn on_screen(&self, area: Rect, frame: Handles) -> Handles {
         Handles { middle: self.view.to_screen(area, frame.middle), half: frame.half * self.view.now.zoom, ..frame }
     }
     pub fn grip(&self, area: Rect, p: Pos2) -> Option<Grip> {
         // what can be pressed on a card goes before the frame around it
-        if self.task_spot(area, p).is_some_and(|s| s.1.control()) || self.event_spot(area, p).is_some_and(|s| s.1.control()) {
+        if self.task_spot(area, p).is_some_and(|s| s.1.control()) || self.event_spot(area, p).is_some_and(|s| s.1.control()) || self.fence_name_at(p).is_some() {
             return None;
         }
         self.on_screen(area, self.selection_frame()?).grip(p, self.selection_turns())

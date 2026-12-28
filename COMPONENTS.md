@@ -14,6 +14,7 @@
 | Short message | `App::say`, `App::complain` | src/app.rs |
 | Colours, sizes, fonts, icons | `Tokens` and constants | src/theme.rs |
 | Move, scale, rotate | `Transform` | src/transform.rs |
+| Things that are laid out while some of them hang together | `as_wholes` | src/board/fences.rs |
 | Frame around the selection | `Handles` | src/handles.rs |
 | Pointer of our own | `Cursors` | src/cursor.rs |
 | Round point to take hold of | `dot` | src/handles.rs |

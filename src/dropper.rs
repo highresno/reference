@@ -196,7 +196,7 @@ impl App {
     }
     /// There is something on the board to pick a colour from.
     pub fn can_pick(&self) -> bool {
-        self.doc.board.items().iter().any(|i| i.note().is_none() && i.list().is_none() && i.calendar().is_none() && self.shown(i.id))
+        self.doc.board.items().iter().any(|i| i.note().is_none() && i.list().is_none() && i.calendar().is_none() && !i.is_fence() && self.shown(i.id))
     }
     pub fn new_dropper(&self) -> Box<Dropper> {
         Box::new(Dropper {
@@ -337,6 +337,7 @@ impl App {
             crop: FULL_CROP,
             group: 0,
             tie: 0,
+            fence: 0,
             ink: 0,
             ink_hidden: false,
         };
@@ -373,7 +374,8 @@ impl App {
             return;
         }
         let id = self.doc.board.new_id();
-        let new = Item { group: self.doc.board.at(), ..self.new_palette(id, colours, on_card, at) };
+        let fence = self.fence_here(at).unwrap_or(0);
+        let new = Item { group: self.doc.board.at(), fence, ..self.new_palette(id, colours, on_card, at) };
         self.doc.board.add(vec![new], vec![]);
         if let Some(to) = into {
             self.doc.board.send(&[Unit::Item(id)], to, None);

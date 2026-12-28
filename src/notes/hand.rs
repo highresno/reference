@@ -45,10 +45,10 @@ impl App {
         };
         // a pin has no size of its own
         let k = if kind == Kind::Pin { 1.0 } else { 1.0 / self.view.target().zoom.max(1e-4) };
-        let group = self.doc.board.at();
+        let (group, fence) = (self.doc.board.at(), self.fence_here(at).unwrap_or(0));
         let (id, name) = (self.doc.board.new_id(), name_of(&text));
         let content = kind.with(text, paper);
-        let mut item = Item { id, content, name, x: at.x, y: at.y, w, h, sx: k, sy: k, rot: 0.0, crop: FULL_CROP, group, tie: 0, ink: 0, ink_hidden: false };
+        let mut item = Item { id, content, name, x: at.x, y: at.y, w, h, sx: k, sy: k, rot: 0.0, crop: FULL_CROP, group, tie: 0, fence, ink: 0, ink_hidden: false };
         if kind == Kind::Pin {
             self.doc.board.stick(&mut item);
         } else {

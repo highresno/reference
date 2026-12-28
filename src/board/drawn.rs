@@ -79,6 +79,7 @@ impl Item {
             crop: FULL_CROP,
             group: 0,
             tie: 0,
+            fence: 0,
             ink: 0,
             ink_hidden: false,
         }

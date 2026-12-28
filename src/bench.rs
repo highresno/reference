@@ -389,6 +389,11 @@ impl App {
             }
             15 if b.events.is_empty() && t > 0.5 => {
                 b.expect(!self.pen.up() && self.doc.board.selection.len() == 1, "Esc puts the pen away, and what was drawn is selected");
+                let two: Vec<_> = self.doc.board.items_here().filter(|i| i.media().is_some()).take(2).map(|i| i.id).collect();
+                self.doc.board.selection = two.into_iter().collect();
+                self.run(Action::Enclose, area);
+                let framed = self.framed();
+                b.expect(framed == [2], &format!("a frame around two pictures: {framed:?}"));
                 self.prefs.panel = true;
                 let dir = b.out.join("Project");
                 let project = if cfg!(windows) { PathBuf::from(r"C:\Work\Nike") } else { PathBuf::from("/work/Nike") };
@@ -421,6 +426,7 @@ impl App {
                 b.expect(self.doc.board.folders().len() == 1, "and with its folder");
                 b.expect(self.palettes() == [PALETTE], "and with its palette");
                 b.expect(self.lists().iter().any(|(name, l)| l.as_text(name) == WRITTEN), "and with its task list");
+                b.expect(self.framed() == [2], "and with its frame around the same two pictures");
                 b.expect(self.notes() == NOTES && self.doc.board.items().iter().any(|i| i.stands_in().is_some()), "and with its notes, the pin in its picture");
                 b.expect(self.calendar_text() == b.written, "and with its calendar");
                 b.expect(self.drawn_steps() == b.steps && b.steps.iter().sum::<usize>() == 5, &format!("and with every step of its drawings: {:?}", self.drawn_steps()));
@@ -500,6 +506,10 @@ impl App {
     }
     fn palettes(&self) -> Vec<&[crate::palette::Rgb]> {
         self.doc.board.items().iter().filter_map(|i| i.colours()).collect()
+    }
+    /// How much lies in each frame.
+    fn framed(&self) -> Vec<usize> {
+        self.doc.board.items().iter().filter(|i| i.is_fence()).map(|i| self.doc.board.inside(i.id).len()).collect()
     }
     fn drawn_steps(&self) -> Vec<usize> {
         self.doc.board.items().iter().filter_map(|i| Some(self.doc.board.ink(i)?.line().len())).collect()

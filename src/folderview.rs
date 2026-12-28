@@ -141,6 +141,7 @@ impl App {
                 }
             }
             Content::Drawing(_) => {}
+            Content::Fence(_) => self.draw_fence(painter, f, item),
         }
         self.draw_ink(painter, f, item);
     }
@@ -225,6 +226,9 @@ impl App {
         if let Some(list) = self.writes_at(area, p) {
             return Some(Unit::Item(list));
         }
+        if let Some(fence) = self.fence_name_at(p) {
+            return Some(Unit::Item(fence));
+        }
         self.under_point(self.view.to_board(area, p))
     }
     pub fn under_point(&self, world: Pos2) -> Option<Unit> {
@@ -240,7 +244,13 @@ impl App {
             counts(*u)
                 && self.unit_shown(*u)
                 && if let Unit::Item(i) = u {
-                    board.get(*i).is_some_and(|i| !i.is_pin() && if i.is_drawing() { self.touches_drawing(i, world) } else { i.contains(world) })
+                    board.get(*i).is_some_and(|i| match i.content {
+                        Content::Pin(_) => false,
+                        Content::Drawing(_) => self.touches_drawing(i, world),
+                        // its line is thin
+                        Content::Fence(_) => !self.clean && i.bounds().expand(crate::fence::REACH / self.view.now.zoom).contains(world),
+                        _ => i.contains(world),
+                    })
                 } else {
                     board.place_of(*u).is_some_and(|r| r.contains(world))
                 }

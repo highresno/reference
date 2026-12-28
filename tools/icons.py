@@ -62,6 +62,7 @@ ICONS = [
     ("TASKS", "CheckList"),
     ("PALETTE", "PaintBoard"),
     ("CALENDAR", "Calendar03"),
+    ("FRAME", "Frame"),
 ]
 FIRST = 0xE000
 GRID = 24

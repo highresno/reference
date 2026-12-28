@@ -100,14 +100,14 @@ impl Item {
             Content::Sticky(_) => Some(Kind::Sticky),
             Content::Text(_) => Some(Kind::Text),
             Content::Pin(_) => Some(Kind::Pin),
-            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) => None,
+            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) | Content::Fence(_) => None,
         }
     }
     /// What is written in a note.
     pub fn words(&self) -> Option<&str> {
         match &self.content {
             Content::Note(text) | Content::Sticky(Sticky { text, .. }) | Content::Text(Text { text, .. }) | Content::Pin(Pin { text, .. }) => Some(text),
-            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) => None,
+            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) | Content::Tasks(_) | Content::Calendar(_) | Content::Fence(_) => None,
         }
     }
     pub fn write(&mut self, new: String) {

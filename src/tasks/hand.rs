@@ -305,10 +305,10 @@ impl App {
     /// As large on the screen as any other.
     pub fn new_card(&mut self, at: Pos2, content: Content, wide: f32) -> Item {
         let k = 1.0 / self.view.target().zoom.max(1e-4);
-        let group = self.doc.board.at();
+        let (group, fence) = (self.doc.board.at(), self.fence_here(at).unwrap_or(0));
         let id = self.doc.board.new_id();
         let mut item =
-            Item { id, content, name: String::new(), x: 0.0, y: 0.0, w: wide, h: 1.0, sx: k, sy: k, rot: 0.0, crop: FULL_CROP, group, tie: 0, ink: 0, ink_hidden: false };
+            Item { id, content, name: String::new(), x: 0.0, y: 0.0, w: wide, h: 1.0, sx: k, sy: k, rot: 0.0, crop: FULL_CROP, group, tie: 0, fence, ink: 0, ink_hidden: false };
         item.h = self.card_size(&item).map_or(item.h, |s| s.y);
         item.set_centre(at + item.half());
         item
