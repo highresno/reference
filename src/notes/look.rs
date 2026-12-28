@@ -136,7 +136,9 @@ impl App {
             let l = on_paper(size);
             self.measure(text, l, room.x, 0).lines as f32 * l.line <= room.y + 0.5
         };
-        let longest = text.split_whitespace().map(|w| self.measure(w, on_paper(LARGEST), f32::INFINITY, 0).width).fold(1.0, f32::max);
+        // with room for the space after it, which would otherwise begin the next line
+        let space = 0.3 * LARGEST;
+        let longest = text.split_whitespace().map(|w| self.measure(w, on_paper(LARGEST), f32::INFINITY, 0).width + space).fold(1.0, f32::max);
         let (mut low, mut high) = (SMALLEST, (LARGEST * (room.x - 1.0) / longest).floor().clamp(SMALLEST, LARGEST));
         while low < high {
             let middle = ((low + high) / 2.0).ceil();
