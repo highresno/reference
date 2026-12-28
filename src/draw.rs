@@ -117,8 +117,24 @@ impl App {
         let (u0, u1) = if item.sx < 0.0 { (c[2], c[0]) } else { (c[0], c[2]) };
         let (v0, v1) = if item.sy < 0.0 { (c[3], c[1]) } else { (c[1], c[3]) };
         let mut mesh = Mesh::with_texture(id);
-        for (p, uv) in quad.into_iter().zip([pos2(u0, v0), pos2(u1, v0), pos2(u1, v1), pos2(u0, v1)]) {
-            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: Color32::WHITE });
+        let uvs = [pos2(u0, v0), pos2(u1, v0), pos2(u1, v1), pos2(u0, v1)];
+        let mut ring = |by: f32, color: Color32| {
+            for (n, uv) in uvs.into_iter().enumerate() {
+                let out = (quad[n] - quad[(n + 1) % 4]).normalized() + (quad[n] - quad[(n + 3) % 4]).normalized();
+                mesh.vertices.push(egui::epaint::Vertex { pos: quad[n] + out * by, uv, color });
+            }
+        };
+        if item.rot.rem_euclid(90.0) == 0.0 {
+            ring(0.0, Color32::WHITE);
+        } else {
+            // the edge of a picture that is turned fades out over a pixel, or it would be jagged
+            let half = 0.5 / self.ctx.pixels_per_point();
+            ring(-half, Color32::WHITE);
+            ring(half, Color32::TRANSPARENT);
+            for n in 0..4 {
+                let m = (n + 1) % 4;
+                mesh.indices.extend([n, n + 4, m + 4, n, m + 4, m]);
+            }
         }
         mesh.indices.extend([0, 1, 2, 0, 2, 3]);
         painter.add(Shape::mesh(mesh));

@@ -25,7 +25,7 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Color and pen settings | `pen::Panel`, `pen::Settings` | src/ink/bar.rs, colour.rs | Right-click with the pen |
 | Delete history | `Action::WipeKeep`, `WipeAll` | src/ink/pen.rs | The drawing stays or goes too. Undo has it back until the board is closed |
 | Folder | `Folder`, `Item::group` | src/board/folders.rs, src/folderview.rs | Has a canvas of its own, which one goes into. Was a frame around items until 2026-12-26 |
-| Tile | `Folder::tile` | src/board/folders.rs, src/folderview.rs | A folder as seen from outside: a fan of up to five photos, and no larger than that. Had the name and the count under it until 2026-12-26 |
+| Tile | `Folder::tile` | src/board/folders.rs, src/folderview.rs | A folder as seen from outside: a loose pile of up to seven photos, those most like the first in shape, and no larger than that. They fanned out to the sides until 2026-12-28. Had the name and the count under it until 2026-12-26 |
 | Canvas | `FolderId`, `Board::at` | src/board/folders.rs | The board itself (0) or the inside of a folder. `Board::at` is the one we are on |
 | Path | `App::path_ui` | src/folderview.rs | At the top inside a folder: the canvases around it |
 | Move out of folder | `Action::MoveOut` | src/folderview.rs | Also: hold it at the edge of the window, or drop it on the path |

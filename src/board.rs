@@ -19,7 +19,7 @@ mod lists;
 mod pack;
 mod ties;
 pub use drawn::Place;
-pub use folders::{BORDER, Fan, Folder, FolderId, Folders, Lens, Unit};
+pub use folders::{Fan, Folder, FolderId, Folders, Lens, Unit};
 
 pub type ItemId = u64;
 
@@ -196,11 +196,13 @@ impl Board {
     pub fn load(mut items: Vec<Item>, mut folders: Vec<Folder>) -> Self {
         folders::groups_of_old(&mut items, &folders);
         let named = folders::piles_with_names(&folders);
+        let piles = folders::piles_of_old(&mut folders);
         let old = folders::tiles_of_old(&items, &mut folders);
         let next_id = items.iter().map(|i| i.id.max(i.group).max(i.tie)).chain(folders.iter().map(|f| f.id.max(f.tie))).max().unwrap_or(0) + 1;
         let mut b = Self { items: Arc::new(items.into_iter().map(Arc::new).collect()), folders: Arc::new(folders), next_id, ..Default::default() };
         folders::tidy(&mut b.items, &mut b.folders);
         b.refresh();
+        b.pile_again(&piles);
         b.place(&old);
         b.close_in(&named);
         b

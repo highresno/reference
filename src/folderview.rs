@@ -2,12 +2,13 @@
 //! The switch from one canvas to the other happens where both show the same picture.
 
 use crate::app::App;
-use crate::board::{BORDER, Content, Fan, Folder, FolderId, Item, Lens, Unit, rotate};
+use crate::board::{Content, Fan, Folder, FolderId, Item, Lens, MediaKind, Unit};
 use crate::camera::Camera;
 use crate::canvas::{Fitted, Gesture};
 use crate::theme::{self, S1, S2, Tokens, icon};
 use crate::transform::{Kind, Transform};
-use egui::{Align2, Area, Color32, CursorIcon, Id, Order, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::epaint::RectShape;
+use egui::{Align2, Area, Color32, CursorIcon, Id, Order, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -189,26 +190,34 @@ impl App {
                 // one that lies in a folder in this one stays where it is and gives way
                 let own = item.group == id;
                 let (now, seen) = if own { (between(&from, &inner.item(item), t), 1.0) } else { (from, 1.0 - t) };
-                self.draw_mat(&faded(painter, (1.0 - t) * seen), f, &now, unit);
+                let under = faded(painter, (1.0 - t) * seen);
+                self.draw_shade(&under, f, &now, unit);
+                if !self.is_photo(item) {
+                    self.draw_ground(&under, f, &now);
+                }
                 self.draw_item(&faded(painter, seen), f, &now);
-                // a picture that is turned has a rough edge; the border goes over it
-                let edge = now.corners().map(|c| self.view.to_screen(f.area, c));
-                faded(painter, (1.0 - t) * seen).add(Shape::closed_line(edge.to_vec(), Stroke::new(1.5, self.mat_of(&now, f.t))));
             }
         }
     }
 
-    /// The white border of a photo. What can be seen through gets a ground instead.
-    fn mat_of(&self, item: &Item, t: &Tokens) -> Color32 {
-        let photo = self.doc.media(item).is_some_and(|m| matches!(m.kind, crate::board::MediaKind::Image | crate::board::MediaKind::Video | crate::board::MediaKind::Animation));
-        if photo { theme::PHOTO } else { t.raised }
+    fn is_photo(&self, item: &Item) -> bool {
+        self.doc.media(item).is_some_and(|m| matches!(m.kind, MediaKind::Image | MediaKind::Video | MediaKind::Animation))
     }
-    fn draw_mat(&self, painter: &Painter, f: Frame<'_>, item: &Item, unit: f32) {
-        let half = item.half() + Vec2::splat(BORDER * unit);
-        let quad = [vec2(-half.x, -half.y), vec2(half.x, -half.y), half, vec2(-half.x, half.y)].map(|v| self.view.to_screen(f.area, item.centre() + rotate(v, item.rot)));
-        let shade = quad.map(|p| p + vec2(0.0, 1.5 * unit * self.view.now.zoom));
-        painter.add(Shape::convex_polygon(shade.to_vec(), Color32::from_black_alpha(60), Stroke::NONE));
-        painter.add(Shape::convex_polygon(quad.to_vec(), self.mat_of(item, f.t), Stroke::new(1.0, f.t.border)));
+    /// The soft shadow that keeps the photos of a pile apart.
+    fn draw_shade(&self, painter: &Painter, f: Frame<'_>, item: &Item, unit: f32) {
+        let px = unit * self.view.now.zoom;
+        let middle = self.view.to_screen(f.area, item.centre());
+        for (down, blur, dark) in [(0.6, 2.5, 90), (3.0, 14.0, 90)] {
+            let r = Rect::from_center_size(middle + vec2(0.0, down * px), item.half() * 2.0 * self.view.now.zoom);
+            let mut shade = RectShape::filled(r, 0.0, Color32::from_black_alpha(dark)).with_blur_width(blur * px);
+            shade.angle = item.rot.to_radians();
+            painter.add(shade);
+        }
+    }
+    /// What can be seen through lies on something.
+    fn draw_ground(&self, painter: &Painter, f: Frame<'_>, item: &Item) {
+        let quad = item.corners().map(|c| self.view.to_screen(f.area, c));
+        painter.add(Shape::convex_polygon(quad.to_vec(), f.t.raised, Stroke::NONE));
     }
 
     // ---------- what is under the pointer ----------
@@ -605,9 +614,9 @@ impl App {
 
 /// An item as number `n` of a pile around `middle`.
 fn in_pile(item: &Item, middle: Pos2, unit: f32, fan: &Fan, n: usize) -> Item {
+    let (at, turned) = fan.photos.get(n).copied().unwrap_or_default();
+    let k = fan.scale(item) * unit;
     let mut out = item.clone();
-    let Some((at, scale, turned)) = fan.photos.get(n).copied() else { return out };
-    let k = scale * unit;
     out.sx *= k;
     out.sy *= k;
     out.rot = turned;
@@ -618,7 +627,7 @@ fn in_pile(item: &Item, middle: Pos2, unit: f32, fan: &Fan, n: usize) -> Item {
 fn between(a: &Item, b: &Item, t: f32) -> Item {
     let mut out = b.clone();
     out.set_centre(a.centre() + (b.centre() - a.centre()) * t);
-    let k = (a.half().x / b.half().x.max(1e-6)).max(1e-6).powf(1.0 - t);
+    let k = (a.sx / b.sx).abs().max(1e-6).powf(1.0 - t);
     out.sx *= k;
     out.sy *= k;
     let turn = (b.rot - a.rot + 180.0).rem_euclid(360.0) - 180.0;
@@ -636,13 +645,13 @@ mod tests {
         let middle = pos2(100.0, 50.0);
         let mut i = crate::board::test_item(1, 0.0, 0.0);
         i.rot = 350.0;
-        let fan = Fan { size: vec2(200.0, 100.0), photos: vec![(vec2(-30.0, 0.0), 0.5, 0.0), (vec2(30.0, 5.0), 0.5, 6.0)] };
-        for n in 0..2 {
-            let p = in_pile(&i, middle, 2.0, &fan, n);
-            assert_eq!((p.centre(), p.rot, p.sx), (middle + fan.photos[n].0 * 2.0, fan.photos[n].2, i.sx));
-            assert_eq!(between(&p, &i, 1.0).centre(), i.centre());
-            assert!((between(&p, &i, 0.0).half() - p.half()).length() < 0.01);
-        }
-        assert!((between(&in_pile(&i, middle, 1.0, &fan, 0), &i, 0.5).rot + 5.0).abs() < 0.01, "the short way round");
+        i.sx = -1.0;
+        let mut p = i.clone();
+        (p.sx, p.sy, p.rot) = (-3.0, 3.0, 6.0);
+        p.set_centre(middle);
+        let there = between(&p, &i, 1.0);
+        assert!(there.centre() == i.centre() && (there.half() - i.half()).length() < 0.01);
+        assert!((between(&p, &i, 0.0).half() - p.half()).length() < 0.01);
+        assert!((between(&p, &i, 0.5).rot + 2.0).abs() < 0.01, "the short way round");
     }
 }
