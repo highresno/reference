@@ -212,8 +212,11 @@ impl App {
                     let beside = self.doc.board.bounds().unwrap_or(area).right_top() + egui::vec2(40.0, 200.0);
                     self.add_list(area, beside);
                     self.write_later(LIST.iter().flat_map(typed).collect());
-                } else if t > 1.0 {
-                    let text = self.lists().first().map(|(name, l)| l.as_text(name)).unwrap_or_default();
+                    return self.bench = Some(b);
+                }
+                // a machine without a graphics card needs a while for the frames it takes
+                let text = self.lists().first().map(|(name, l)| l.as_text(name)).unwrap_or_default();
+                if t > 1.0 && (text == WRITTEN || t > 20.0) {
                     b.expect(text == WRITTEN, &format!("a task list as it was written: {text:?}"));
                     b.picture(&self.ctx, "11-tasks");
                     b.next();
