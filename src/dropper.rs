@@ -188,12 +188,15 @@ impl Dropper {
 
 impl App {
     pub fn start_dropper(&mut self) {
-        let any = self.doc.board.items().iter().any(|i| !matches!(i.content, Content::Note(_) | Content::Tasks(_)) && self.shown(i.id));
-        if !any {
+        if !self.can_pick() {
             self.say("Add a picture to pick colors from");
             return;
         }
         self.canvas.gesture = Gesture::Pick(self.new_dropper());
+    }
+    /// There is something on the board to pick a colour from.
+    pub fn can_pick(&self) -> bool {
+        self.doc.board.items().iter().any(|i| i.note().is_none() && i.list().is_none() && self.shown(i.id))
     }
     pub fn new_dropper(&self) -> Box<Dropper> {
         Box::new(Dropper {

@@ -386,11 +386,11 @@ impl Board {
         let mut own: Vec<&Arc<Item>> = l.members.get(&f).into_iter().flatten().map(|i| &self.items[l.index[i]]).collect();
         let row = middle_height(own.iter().map(|i| i.bounds().height()));
         own.sort_by(|a, b| {
-            let key = |i: &Item| (i.media().is_none(), i.group != f);
+            let key = |i: &Item| (rank(i), i.group != f);
             key(a).cmp(&key(b)).then((a.y / row).round().total_cmp(&(b.y / row).round())).then(a.x.total_cmp(&b.x)).then(a.id.cmp(&b.id))
         });
-        let kind = own.first().map(|i| (i.media().is_none(), i.group != f));
-        own.retain(|i| Some((i.media().is_none(), i.group != f)) == kind);
+        let kind = own.first().map(|i| (rank(i), i.group != f));
+        own.retain(|i| Some((rank(i), i.group != f)) == kind);
         if own.len() > PILE {
             let first = shape(own[0]);
             // in steps, so that it is still the first ones among those that are about the same
@@ -558,6 +558,7 @@ impl Board {
     }
     /// Items and stand-ins as they are to be now. They stay on the canvas they are on.
     pub fn put(&mut self, new: &HashMap<u64, Item>) {
+        let new = &self.stick_moved(new);
         let same = |i: &Item| new.get(&i.id).is_none_or(|n| Item { group: i.group, ..n.clone() } == *i);
         if self.items.iter().all(|i| same(i)) && self.folders.iter().filter(|f| new.contains_key(&f.id)).all(|f| same(&stand_in(f))) {
             return;
@@ -578,6 +579,11 @@ impl Board {
         self.pick_ids(self.members(id), toggle);
     }
 
+    /// Pins are in nobody's way, and are no size to go by.
+    fn is_pin(&self, unit: Unit) -> bool {
+        matches!(unit, Unit::Item(i) if self.get(i).is_some_and(Item::is_pin))
+    }
+
     /// Put what is selected in a new folder. Its tile takes the place of the first thing in it. Folders come along as folders.
     pub fn fold(&mut self) -> bool {
         let units = self.selected_units();
@@ -585,12 +591,12 @@ impl Board {
             return false;
         }
         let id = self.new_id();
-        let mut inside: Vec<Item> = in_rows(units.iter().filter_map(|u| self.stand_in(*u)).collect());
+        let mut inside: Vec<Item> = in_rows(units.iter().filter(|u| !self.is_pin(**u)).filter_map(|u| self.stand_in(*u)).collect());
         let height = inside.iter().map(|i| i.bounds().height()).sum::<f32>() / inside.len().max(1) as f32;
         let all = union(inside.iter().map(|i| i.bounds()));
         let (Some(all), Some(first)) = (all, inside.first().map(|i| i.bounds().min)) else { return false };
         // picked from here and there: gathered, or they would be specks on a large canvas
-        let others: Vec<Rect> = self.on(self.at()).iter().filter(|u| !units.contains(u)).filter_map(|u| self.place_of(*u)).collect();
+        let others: Vec<Rect> = self.on(self.at()).iter().filter(|u| !units.contains(u) && !self.is_pin(**u)).filter_map(|u| self.place_of(*u)).collect();
         if others.iter().any(|o| o.intersects(all.shrink(GAP))) {
             super::layout_rows(&mut inside, all.center());
         }
@@ -662,8 +668,8 @@ impl Board {
             return spot;
         }
         // a folder that will be empty makes room
-        let leaves = |f: FolderId| f == from && self.on(f).iter().all(|u| units.contains(u));
-        let others: Vec<Rect> = self.on(to).iter().filter(|u| !matches!(u, Unit::Folder(f) if leaves(*f))).filter_map(|u| self.place_of(*u)).collect();
+        let leaves = |f: FolderId| f == from && self.on(f).iter().all(|u| units.contains(u) || self.is_pin(*u));
+        let others: Vec<Rect> = self.on(to).iter().filter(|u| !matches!(u, Unit::Folder(f) if leaves(*f)) && !self.is_pin(**u)).filter_map(|u| self.place_of(*u)).collect();
         // seen from the canvas they go to, the folder they come from
         let tile = path(&self.folders, from).into_iter().find(|f| self.folder(*f).is_some_and(|f| f.parent == to)).and_then(|f| self.place_of(Unit::Folder(f)));
         let near = near.or(tile.map(|t| t.min + all.size() / 2.0)).or(self.contents(to).map(|c| pos2(c.min.x + all.width() / 2.0, c.max.y + GAP + all.height() / 2.0)));
@@ -750,8 +756,11 @@ impl Board {
             there.insert(i.id, id);
             i.id = id;
         }
-        // tasks are about the copy of their picture, when that came along
+        // tasks and pins are about the copy of their picture, when that came along
         for i in &mut items {
+            if let super::Content::Pin(p) = &mut i.content {
+                p.on = there.get(&p.on).copied().unwrap_or(if same { p.on } else { 0 });
+            }
             if let super::Content::Tasks(l) = &mut i.content {
                 for link in l.tasks.iter_mut().filter_map(|t| t.picture.as_mut()) {
                     link.item = there.get(&link.item).copied().unwrap_or(link.item);
@@ -795,14 +804,21 @@ impl Board {
             // notes stay where they were written
             None => self.on(self.at()).iter().filter(|u| if let Unit::Item(i) = u { self.get(*i).is_some_and(|i| i.media().is_some()) } else { true }).copied().collect(),
         };
-        units.into_iter().filter_map(|u| self.stand_in(u)).collect()
+        // a pin lies where its picture does
+        units.into_iter().filter_map(|u| self.stand_in(u)).filter(|i| !i.is_pin()).collect()
     }
 }
 
+/// Photos come first in a pile, and pins last.
+fn rank(i: &Item) -> u8 {
+    if i.media().is_some() { 0 } else { 1 + u8::from(i.is_pin()) }
+}
+
+/// A folder as a thing on the board. It is none of the kinds that behave in a way of their own.
 fn stand_in(f: &Folder) -> Item {
     Item {
         id: f.id,
-        content: super::Content::Note(String::new()),
+        content: super::Content::Palette(vec![]),
         name: String::new(),
         x: f.x,
         y: f.y,

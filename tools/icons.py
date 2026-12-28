@@ -55,6 +55,12 @@ ICONS = [
     ("REDO", "ArrowTurnForward"),
     ("FORK", "GitBranch"),
     ("TRASH", "Delete02"),
+    ("CARD", "Note01"),
+    ("STICKY", "StickyNote02"),
+    ("TEXT", "Text"),
+    ("SPOT", "Location01"),
+    ("TASKS", "CheckList"),
+    ("PALETTE", "PaintBoard"),
 ]
 FIRST = 0xE000
 GRID = 24

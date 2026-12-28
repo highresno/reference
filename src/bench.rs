@@ -4,6 +4,7 @@ use crate::app::App;
 use crate::board::{Item, MediaKind};
 use crate::camera::View;
 use crate::keymap::Action;
+use crate::notes::Kind;
 use crate::platform::{self, Incoming};
 use crate::tasks::{Task, Tasks};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportCommand};
@@ -23,6 +24,9 @@ const LIST: &[(Option<Key>, &str)] = &[
     (Some(Key::Enter), "Hero"),
 ];
 const WRITTEN: &str = "Shoe campaign\n- [ ] Collect references\n- [ ] Shots\n  - [ ] Close-up of the sole\n  - [ ] Hero";
+/// The pin comes first, while everything is where it was: the view follows what is written.
+const NOTES: [(Kind, &str); 4] =
+    [(Kind::Pin, "This colour for the logo"), (Kind::Card, "Light\nLow sun from the left, long soft shadows"), (Kind::Sticky, "Ask for the sole"), (Kind::Text, "Autumn")];
 fn typed((key, text): &(Option<Key>, &str)) -> Vec<Event> {
     let key = key.map(|key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
     key.into_iter().chain(text.chars().map(|c| Event::Text(c.into()))).collect()
@@ -204,8 +208,44 @@ impl App {
                     b.next();
                 }
             }
+            // one note of each kind, made with the keys and the menu, beside the pictures and one in a picture
+            6 if t > 0.3 => {
+                let all = self.doc.board.bounds().unwrap_or(area);
+                self.view.set(View::fit(area, all.expand2(all.size() * egui::vec2(0.35, 0.05))));
+                let left = self.view.to_screen(area, all.left_top());
+                let photo =
+                    self.doc.board.items().iter().filter(|i| self.doc.media(i).is_some_and(|m| m.kind == MediaKind::Image)).max_by(|a, b| a.half().x.total_cmp(&b.half().x));
+                let photo = photo.map_or(area.center(), |i| self.view.to_screen(area, i.centre()));
+                let beside = |y: f32| egui::pos2((left.x - 330.0).max(24.0), left.y.max(60.0) + y);
+                b.key(Key::Escape, Modifiers::NONE);
+                for (n, at) in [photo, beside(0.0), beside(110.0), beside(320.0)].into_iter().enumerate() {
+                    b.events.push_back(Event::PointerMoved(at));
+                    let kind = NOTES[n].0;
+                    if kind == Kind::Card {
+                        b.key(Key::T, Modifiers::NONE);
+                    } else {
+                        b.key(Key::A, Modifiers::CTRL);
+                        (0..kind as usize).for_each(|_| b.key(Key::ArrowDown, Modifiers::NONE));
+                        b.key(Key::Enter, Modifiers::NONE);
+                    }
+                    for (k, line) in NOTES[n].1.lines().enumerate() {
+                        if k > 0 {
+                            b.key(Key::Enter, Modifiers::NONE);
+                        }
+                        b.events.extend(line.chars().map(|c| Event::Text(c.into())));
+                    }
+                    b.key(Key::Escape, Modifiers::NONE);
+                }
+                b.next();
+            }
+            7 if b.events.is_empty() && t > 0.5 => {
+                b.expect(self.notes() == NOTES, &format!("a note of each kind as it was written: {:?}", self.notes()));
+                b.expect(self.doc.board.items().iter().any(|i| i.stands_in().is_some()), "the pin stands in its picture");
+                b.picture(&self.ctx, "12-notes");
+                b.next();
+            }
             // scale everything at once
-            6 => {
+            8 => {
                 if b.gaps.len() < 3 {
                     self.run(Action::FrameAll, area);
                     self.run(Action::SelectAll, area);
@@ -224,7 +264,7 @@ impl App {
                 }
             }
             // everything in one folder, in and out of it
-            7 => {
+            9 => {
                 if self.doc.board.folders().is_empty() {
                     self.run(Action::SelectAll, area);
                     self.run(Action::Fold, area);
@@ -253,7 +293,7 @@ impl App {
                     b.next();
                 }
             }
-            8 => {
+            10 => {
                 self.doc.board.select(None, false);
                 let before = self.doc.board.bounds();
                 let far = self.doc.board.items().iter().max_by(|a, c| a.x.total_cmp(&c.x)).map(|i| i.id);
@@ -270,11 +310,14 @@ impl App {
                 self.doc.board.selection = self.doc.board.items().iter().take(3).map(|i| i.id).collect();
                 self.run(Action::Fold, area);
                 let one = self.doc.board.selected_folder();
-                b.expect(one.is_some_and(|f| self.doc.board.members(f).len() == 3), "three items in a folder");
+                b.expect(
+                    one.is_some_and(|f| self.doc.board.members(f).iter().filter(|i| self.doc.board.get(**i).is_some_and(|i| !i.is_pin())).count() == 3),
+                    "three items in a folder",
+                );
                 b.next();
             }
             // drawing, with the events a hand would make
-            9 if !self.view.moving() && t > 0.3 => {
+            11 if !self.view.moving() && t > 0.3 => {
                 self.run(Action::FrameAll, area);
                 let board = &self.doc.board;
                 let one = board
@@ -287,7 +330,7 @@ impl App {
                 b.expect(one.is_some(), "there is a picture to draw on");
                 b.next();
             }
-            10 if !self.view.moving() && t > 0.3 => {
+            12 if !self.view.moving() && t > 0.3 => {
                 let r = self.doc.board.selection_bounds().map_or(area, |r| self.view.rect_to_screen(area, r)).intersect(area);
                 let at = |x: f32, y: f32| r.min + r.size() * egui::vec2(x, y);
                 b.key(Key::B, Modifiers::NONE);
@@ -301,7 +344,7 @@ impl App {
                 b.key(Key::Z, Modifiers::CTRL);
                 b.next();
             }
-            11 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
+            13 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
                 let ink = self.pen.act.and_then(|a| self.doc.board.ink_of(a));
                 let (steps, shown) = ink.map_or((0, 0), |k| (k.line().len(), k.shown().len()));
                 b.expect((steps, shown) == (4, 3), &format!("three lines and the eraser, which is undone: {steps} steps, {shown} shown"));
@@ -316,7 +359,7 @@ impl App {
                 b.events.extend(std::iter::repeat_n(Event::PointerMoved(r.center()), 20));
                 b.next();
             }
-            12 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
+            14 if b.events.is_empty() && t > 1.0 && self.doc.drawings.settled() => {
                 b.expect(self.doc.board.selected().next().is_some_and(|i| i.is_drawing()), "Ctrl draws on the board, also over a picture");
                 b.expect(self.pen.panel.is_some(), "a right click opens the settings");
                 b.picture(&self.ctx, "10-pen");
@@ -325,7 +368,7 @@ impl App {
                 b.steps = self.drawn_steps();
                 b.next();
             }
-            13 if b.events.is_empty() && t > 0.5 => {
+            15 if b.events.is_empty() && t > 0.5 => {
                 b.expect(!self.pen.up() && self.doc.board.selection.len() == 1, "Esc puts the pen away, and what was drawn is selected");
                 self.prefs.panel = true;
                 let dir = b.out.join("Project");
@@ -337,14 +380,14 @@ impl App {
                 self.save_to(path);
                 b.next();
             }
-            14 if !self.doc.unsaved() => {
+            16 if !self.doc.unsaved() => {
                 let path = b.out.join("Project").join("Board.refboard");
                 let size = std::fs::metadata(&path).map_or(0, |m| m.len());
                 b.expect(size > 0, &format!("saved {} MB in {:.2} s", size >> 20, t));
                 b.picture(&self.ctx, "3-panel");
                 b.next();
             }
-            15 if t > 0.3 => {
+            17 if t > 0.3 => {
                 let n = self.doc.board.items().len();
                 b.say(format!("reopening {n} items"));
                 b.asked = b.asked * 1000 + n; // carried to the next step
@@ -352,46 +395,47 @@ impl App {
                 self.open(&b.out.join("Project").join("Board.refboard"));
                 b.next();
             }
-            16 if idle && t > 0.05 => {
+            18 if idle && t > 0.05 => {
                 let n = b.asked % 1000;
                 b.asked /= 1000;
                 b.expect(self.doc.board.items().len() == n, "the saved board opens with everything on it");
                 b.expect(self.doc.board.folders().len() == 1, "and with its folder");
                 b.expect(self.palettes() == [PALETTE], "and with its palette");
                 b.expect(self.lists().iter().any(|(name, l)| l.as_text(name) == WRITTEN), "and with its task list");
+                b.expect(self.notes() == NOTES && self.doc.board.items().iter().any(|i| i.stands_in().is_some()), "and with its notes, the pin in its picture");
                 b.expect(self.drawn_steps() == b.steps && b.steps.iter().sum::<usize>() == 5, &format!("and with every step of its drawings: {:?}", self.drawn_steps()));
                 b.say(format!("opened and drawn after {:.2} s", b.started.elapsed().as_secs_f32()));
                 self.run(Action::Theme, area);
                 self.chrome.open_menu(area.center());
                 b.next();
             }
-            17 if t > 0.3 => {
+            19 if t > 0.3 => {
                 b.picture(&self.ctx, "4-light");
                 b.next();
             }
-            18 if t > 0.3 => {
+            20 if t > 0.3 => {
                 self.run(Action::Theme, area);
                 self.chrome.ask_search();
                 b.next();
             }
-            19 if t > 0.3 => {
+            21 if t > 0.3 => {
                 b.picture(&self.ctx, "5-search");
                 b.next();
             }
-            20 => {
+            22 => {
                 self.chrome.close();
                 self.ask_save();
                 b.next();
             }
             // the file window: saving where this board lies, then adding from where its pictures came from
-            21 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+            23 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
                 let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
                 b.say(format!("saving in {about}"));
                 b.expect(about.contains("Project with ") && about.contains("name \"Board\""), "the board is suggested where it lies");
                 b.picture(&self.ctx, "7-save");
                 b.next();
             }
-            22 if t > 0.3 => {
+            24 if t > 0.3 => {
                 self.chrome.files.close();
                 let from = self.doc.store.all_media().iter().find_map(|m| m.source.clone()).map(PathBuf::from);
                 if let Some(d) = from.as_ref().and_then(|p| p.parent()) {
@@ -401,13 +445,13 @@ impl App {
                 self.ask_files();
                 b.next();
             }
-            23 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
+            25 if t > 0.5 && self.chrome.files.window().is_some_and(|w| w.settled()) => {
                 let about = self.chrome.files.window().map(|w| w.summary()).unwrap_or_default();
                 b.expect(!about.contains("with 0 entries"), &format!("adding from {about}"));
                 b.picture(&self.ctx, "8-add");
                 b.next();
             }
-            24 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
+            26 if t > 1.0 && b.pictures.load(Ordering::Relaxed) >= b.asked => {
                 b.say(if b.failed { "RESULT failed".into() } else { "RESULT ok".into() });
                 let code = i32::from(b.failed);
                 self.on_exit_now();
@@ -424,6 +468,11 @@ impl App {
     }
     fn lists(&self) -> Vec<(&str, &Tasks)> {
         self.doc.board.items().iter().filter_map(|i| Some((i.name.as_str(), i.list()?))).collect()
+    }
+    fn notes(&self) -> Vec<(Kind, &str)> {
+        let mut notes: Vec<&Arc<Item>> = self.doc.board.items().iter().filter(|i| i.note().is_some()).collect();
+        notes.sort_by_key(|i| i.id);
+        notes.into_iter().filter_map(|i| Some((i.note()?, i.words()?))).collect()
     }
     fn full_list(&mut self, at: egui::Pos2) -> Item {
         let task = |n: u32| Task { id: n, text: format!("Task {n} with words enough for more than one line"), done: n.is_multiple_of(3), sub: n % 4 == 2, picture: None };
@@ -447,7 +496,7 @@ impl App {
                 continue;
             };
             let pick = crate::export::Pick { media: self.doc.media(&item), seen: (*item).clone(), item, ink: None, at: 0.0 };
-            let offer = crate::export::copy(&self.doc.store, &[pick], vec![], vec![], crate::export::Form::All).map(|c| c.0);
+            let offer = crate::export::copy(&self.doc.store, &[pick], vec![], vec![], vec![], crate::export::Form::All).map(|c| c.0);
             let written = offer.and_then(|o| platform::clipboard_write(&o).map(|()| o));
             let Ok(o) = written else {
                 b.expect(false, &format!("{kind:?} on the clipboard: {:?}", written.err()));

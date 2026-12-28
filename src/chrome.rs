@@ -43,6 +43,8 @@ pub mod label {
     pub const SHOW_DONE: &str = "Show completed";
     pub const CLEAR_DONE: &str = "Clear completed";
     pub const DELETE_LIST: &str = "Delete list";
+    pub const DELETE_NOTE: &str = "Delete note";
+    pub const WRITE: &str = "Write";
     pub const RESET_KEYS: &str = "Reset all";
     pub const UNDO: &str = "Undo";
     pub const DRAW_ON: &str = "Draw on it";
@@ -52,12 +54,19 @@ pub mod label {
 
 enum Popup {
     Menu { at: Pos2, more: bool, new: bool },
+    Add { at: Pos2, pick: usize, new: bool },
     Search { text: String, pick: usize, new: bool },
     Name { text: String, new: bool },
     Keys { waiting: Option<&'static str>, taken: Option<Taken> },
     Opacity { at: Pos2, new: bool },
     Updates { at: Pos2, new: bool },
 }
+
+/// What can be added to the board, in the order of the menu for it. A new kind of thing is a line here.
+const ADD: &[&[(Action, char, &str)]] = &[
+    &[(Action::Note, icon::CARD, "Card"), (Action::AddSticky, icon::STICKY, "Sticky"), (Action::AddText, icon::TEXT, "Text"), (Action::AddPin, icon::SPOT, "Pin")],
+    &[(Action::AddTaskList, icon::TASKS, "Task list"), (Action::PickColors, icon::PALETTE, "Palette")],
+];
 
 /// A key that was pressed for one command but belongs to another.
 struct Taken {
@@ -84,6 +93,9 @@ impl Chrome {
     }
     pub fn open_menu(&mut self, at: Pos2) {
         self.popup = Some(Popup::Menu { at, more: false, new: true });
+    }
+    pub fn ask_add(&mut self, at: Pos2) {
+        self.popup = Some(Popup::Add { at, pick: 0, new: true });
     }
     pub fn ask_search(&mut self) {
         self.popup = Some(Popup::Search { text: String::new(), pick: 0, new: true });
@@ -152,11 +164,11 @@ const NAME_ROOM: f32 = 120.0;
 
 /// The one row in menus and lists: name left, key or detail right.
 pub fn row(ui: &mut Ui, t: &Tokens, text: &str, detail: &str, enabled: bool, marked: bool) -> Response {
-    row_with(ui, t, text, (detail, t.muted), enabled, marked)
+    row_with(ui, t, None, text, (detail, t.muted), enabled, marked)
 }
 
-/// A row whose detail has a colour of its own, for what the user should notice.
-fn row_with(ui: &mut Ui, t: &Tokens, text: &str, (detail, tint): (&str, Color32), enabled: bool, marked: bool) -> Response {
+/// A row that can have an icon in front, and whose detail has a colour of its own, for what the user should notice.
+fn row_with(ui: &mut Ui, t: &Tokens, glyph: Option<char>, text: &str, (detail, tint): (&str, Color32), enabled: bool, marked: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL), if enabled { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     if enabled && (r.hovered() || marked) {
@@ -164,7 +176,11 @@ fn row_with(ui: &mut Ui, t: &Tokens, text: &str, (detail, tint): (&str, Color32)
     }
     let colour = if enabled { t.text } else { t.muted.gamma_multiply(0.6) };
     let right = ui.painter().layout_no_wrap(detail.into(), theme::code(theme::TEXT_SM - 1.0), tint);
-    let inner = rect.shrink2(vec2(S2, 0.0));
+    let mut inner = rect.shrink2(vec2(S2, 0.0));
+    if let Some(glyph) = glyph {
+        ui.painter().text(inner.left_center() + vec2(theme::ICON / 2.0, 0.0), Align2::CENTER_CENTER, glyph, theme::icon_font(theme::ICON), colour);
+        inner.min.x += theme::ICON + S2;
+    }
     let left = elide(ui.painter(), text, theme::sans(theme::TEXT_MD), colour, inner.width() - right.size().x - if detail.is_empty() { 0.0 } else { S3 });
     ui.painter().galley(pos2(inner.min.x, inner.center().y - left.size().y / 2.0), left, colour);
     ui.painter().galley(pos2(inner.max.x - right.size().x, inner.center().y - right.size().y / 2.0), right, tint);
@@ -246,6 +262,7 @@ impl App {
         }
         self.path_ui(area, t);
         self.pen_ui(area, t);
+        self.papers_ui(area, t);
         self.popups(area, t);
         self.files_ui(area, t);
         self.toasts_ui(area, t);
@@ -418,6 +435,7 @@ impl App {
         let Some(mut popup) = self.chrome.popup.take() else { return };
         // what is picked in the menu opens where the menu was
         let menu = if let Popup::Menu { at, .. } = &popup { Some(*at) } else { None };
+        let mut add_at = None;
         let ctx = self.ctx.clone();
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut run: Option<Action> = None;
@@ -433,6 +451,22 @@ impl App {
                     })
                 });
                 if run.is_some() {
+                    keep = false;
+                }
+                (r.response.rect, new)
+            }
+            Popup::Add { at, pick, new } => {
+                let r = Area::new(Id::unique("add")).order(Order::Foreground).fixed_pos(*at).constrain_to(area).show(&ctx, |ui| {
+                    popover(t).show(ui, |ui| {
+                        ui.set_width(184.0);
+                        run = self.add_menu(ui, t, pick, *new);
+                    })
+                });
+                if run == Some(Action::AddMenu) {
+                    run = None; // the same key again
+                    keep = false;
+                } else if run.is_some() {
+                    add_at = Some(self.view.to_board(area, *at));
                     keep = false;
                 }
                 (r.response.rect, new)
@@ -581,17 +615,58 @@ impl App {
             self.chrome.popup = Some(popup);
         }
         if let Some(a) = run {
+            self.canvas.add_at = add_at;
             self.run(a, area);
-            if let (Some(menu), Some(Popup::Updates { at, .. })) = (menu, &mut self.chrome.popup) {
+            self.canvas.add_at = None;
+            if let (Some(menu), Some(Popup::Updates { at, .. } | Popup::Add { at, .. })) = (menu, &mut self.chrome.popup) {
                 *at = menu;
             }
         }
     }
 
+    /// What can be added. The arrows and Enter pick too.
+    fn add_menu(&self, ui: &mut Ui, t: &Tokens, pick: &mut usize, new: bool) -> Option<Action> {
+        let can = |a: Action| a != Action::PickColors || self.can_pick();
+        let all: Vec<Action> = ADD.iter().copied().flatten().map(|x| x.0).filter(|a| can(*a)).collect();
+        let (mut picked, mut step) = (None, 0);
+        if !new {
+            ui.input(|i| {
+                for e in &i.events {
+                    let egui::Event::Key { key, pressed: true, modifiers, repeat, .. } = e else { continue };
+                    match key {
+                        Key::ArrowDown => step += 1,
+                        Key::ArrowUp => step += all.len() - 1,
+                        Key::Enter => picked = all.get(*pick).copied(),
+                        _ if !repeat && self.keymap.pressed(*modifiers, *key, false) == Some(Action::AddMenu) => picked = Some(Action::AddMenu),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        *pick = (*pick + step) % all.len().max(1);
+        let moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+        for (n, part) in ADD.iter().enumerate() {
+            if n > 0 {
+                line(ui, t);
+            }
+            for (a, glyph, name) in *part {
+                let place = all.iter().position(|x| x == a);
+                let r = row_with(ui, t, Some(*glyph), name, (&self.keymap.label(*a), t.muted), place.is_some(), place == Some(*pick));
+                if let Some(place) = place.filter(|_| r.hovered() && moved) {
+                    *pick = place;
+                }
+                if r.clicked() {
+                    picked = Some(*a);
+                }
+            }
+        }
+        picked
+    }
+
     fn menu(&self, ui: &mut Ui, t: &Tokens, more: &mut bool) -> Option<Action> {
         use Action::*;
         let board: &[&[Action]] = &[
-            &[Paste, Import, Draw, Note, AddTaskList, PickColors],
+            &[AddMenu, Paste, Import, Draw, PickColors],
             &[FrameAll, Arrange, SelectAll, SelectVectors],
             &[Panel, OnTop, Opacity, CleanView, ClickThrough, Theme],
             &[New, Open, Save, SaveAs],
@@ -606,6 +681,7 @@ impl App {
             &[RemoveColor, Delete],
         ];
         let list: &[&[Action]] = &[&[TickTask, GoToPicture, UnlinkPicture, RemoveTask], &[AddTask, HideDone, ClearDone], &[Copy, Focus, Rename], &[MoveOut, Ungroup], &[Delete]];
+        let note: &[&[Action]] = &[&[WriteNote], &[Copy, Focus, OpenLink], &[MoveOut, Ungroup], &[Delete]];
         let folder: &[&[Action]] = &[&[OpenFolder, MoveOut, Ungroup, Rename], &[Copy, CopyImage, CopyFile], &[Focus, Solo, Arrange], &[Delete]];
         let rest: &[&[Action]] = &[&[Cut, Duplicate], &[Front, Back, SameHeight], &[MirrorX, MirrorY], &[ResetScale, ResetRotation, ResetCrop], &[FitWindow, Opacity]];
         let mut picked = None;
@@ -621,6 +697,8 @@ impl App {
             folder
         } else if self.chosen_list().is_some() {
             list
+        } else if self.chosen_note().is_some() {
+            note
         } else {
             item
         };
@@ -646,7 +724,7 @@ impl App {
             HideDone | ClearDone => tasks.is_some_and(|l| l.tasks.iter().any(|t| t.done)),
             Updates => self.updates.is_some(),
             RemoveColor => self.canvas.menu_colour.is_some(),
-            PickColors => !self.doc.board.items().is_empty(),
+            PickColors => self.can_pick(),
             Draw => selected.is_empty() || selected.len() == 1 && (selected[0].media().is_some() || selected[0].is_drawing()),
             HideInk | CopyPlain | CopyInk => selected.iter().any(|i| i.media().is_some() && inked.contains(&i.id)),
             ClearInk => !inked.is_empty(),
@@ -677,11 +755,15 @@ impl App {
                     HideDone => label::HIDE_DONE,
                     ClearDone => label::CLEAR_DONE,
                     Delete if tasks.is_some() => label::DELETE_LIST,
+                    Delete if self.chosen_note().is_some() => label::DELETE_NOTE,
+                    WriteNote => label::WRITE,
                     a => command(*a).name,
                 };
                 let news = self.updates.as_ref().filter(|_| *a == Updates).and_then(|u| u.status());
-                let detail = news.map_or_else(|| (self.keymap.label(*a), t.muted), |n| (n, t.accent));
-                if row_with(ui, t, name, (&detail.0, detail.1), true, false).clicked() {
+                // Enter goes on with whatever is selected
+                let key = if *a == WriteNote { AddTask } else { *a };
+                let detail = news.map_or_else(|| (self.keymap.label(key), t.muted), |n| (n, t.accent));
+                if row_with(ui, t, None, name, (&detail.0, detail.1), true, false).clicked() {
                     picked = Some(*a);
                 }
             }
@@ -704,11 +786,12 @@ impl App {
                         Content::Palette(_) => "palette",
                         Content::Drawing(_) => "drawing",
                         Content::Tasks(_) => "tasks",
-                        _ => "note",
+                        _ => i.note().map_or("", crate::notes::Kind::name),
                     }
                     .into()
                 });
-                if matches(&format!("{} {ext}", i.title()), text) {
+                // also what is written further down in a note
+                if matches(&format!("{} {ext} {}", i.title(), i.words().map(|w| format!("note {w}")).unwrap_or_default()), text) {
                     out.push(Hit { what: Found::Item(i.id), name: i.title().into(), detail: ext, enabled: true, score: 2 });
                 }
             }
@@ -900,6 +983,9 @@ const MOUSE: &[(&str, &str)] = &[
     ("Move a picture behind its crop", "Ctrl + drag a selected one"),
     ("Stretch", "Shift + side"),
     ("Rotate, with Ctrl in steps", "Drag outside a corner"),
+    ("Write in a note", "Click it when it is selected"),
+    ("Longer or shorter lines in a text", "Drag a side"),
+    ("Another shape of a card, sticky or list", "Shift + side"),
     ("Copy a color of a palette", "Click it"),
     ("Pick several colors", "Swipe, or Shift + click"),
     ("Draw a straight line, on from the last", "Shift + click or drag"),

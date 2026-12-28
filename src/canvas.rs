@@ -5,7 +5,7 @@
 //! Right drag moves the window, right click opens the menu. Dragging an item out of the window hands it to the program there.
 
 use crate::app::App;
-use crate::board::{Content, FolderId, Item, ItemId, Unit, rotate};
+use crate::board::{FolderId, Item, ItemId, Unit, rotate};
 use crate::camera::Pull;
 use crate::cursor::Cursors;
 use crate::dropper::Dropper;
@@ -120,7 +120,11 @@ pub struct Canvas {
     pub fitted: Option<Fitted>,
     /// The window it was fitted in, and what the media panel took of that.
     pub fitted_in: Option<(Rect, f32)>,
-    pub note: Option<(ItemId, String, bool)>,
+    pub note: Option<crate::notes::Writing>,
+    /// The paper that was picked last.
+    pub paper: Option<crate::notes::Paper>,
+    /// Where on the board the menu for adding was opened.
+    pub add_at: Option<Pos2>,
     /// Where the pointer was last seen.
     pointer: Option<Pos2>,
     /// Where the pen would draw now, and whether Ctrl is held.
@@ -147,9 +151,6 @@ impl Canvas {
     }
     pub fn set_pointer(&mut self, p: Pos2) {
         self.pointer = Some(p);
-    }
-    pub fn edit_note(&mut self, id: ItemId, text: String) {
-        self.note = Some((id, text, true));
     }
 }
 
@@ -199,6 +200,7 @@ impl App {
         self.watch_inside(area);
         self.watch_colours(area, over && !self.pen.up());
         self.watch_tasks(area, over && !self.pen.up());
+        self.watch_notes(area, over && !self.pen.up());
         self.draw(ui, area, over);
         self.note_editor(area);
         self.task_editor(area);
@@ -206,7 +208,16 @@ impl App {
     /// The right button is for the menu also on the text that is written in a task list.
     fn menu_on_text(&self, area: Rect) -> bool {
         let right = self.ctx.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released());
-        right && self.ctx.pointer_latest_pos().is_some_and(|p| area.contains(p) && self.over_task_text(p))
+        right && self.ctx.pointer_latest_pos().is_some_and(|p| area.contains(p) && self.over_text(p))
+    }
+
+    /// The pointer is on the text field of a list or a note.
+    fn over_text(&self, p: Pos2) -> bool {
+        self.over_task_text(p) || self.over_note_text(p)
+    }
+    /// The list or the note that is written in.
+    pub fn written_in(&self) -> Option<ItemId> {
+        self.canvas.tasks.writing.as_ref().map(|w| w.list).or(self.canvas.note.as_ref().map(|n| n.id))
     }
 
     // ---------- keys ----------
@@ -216,13 +227,13 @@ impl App {
             return;
         }
         // while a note is written only saving gets through: Esc and letters belong to the note
-        let writing = self.canvas.note.is_some() || self.canvas.tasks.writing.is_some() || self.ctx.egui_wants_keyboard_input();
+        let writing = self.written_in().is_some() || self.ctx.egui_wants_keyboard_input();
         let mut events = self.ctx.input(|i| i.events.clone());
         events.append(&mut self.tabs);
         let mut events = std::collections::VecDeque::from(events);
         while let Some(e) = events.pop_front() {
             let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { continue };
-            if writing && self.canvas.tasks.writing.is_some() && self.gesture_key(key, modifiers, area) {
+            if writing && self.written_in().is_some() && self.gesture_key(key, modifiers, area) {
                 continue;
             }
             if writing {
@@ -257,6 +268,10 @@ impl App {
                 let again = matches!(a, Action::FrameBack | Action::FrameOn | Action::Undo | Action::Redo) || format!("{a:?}").starts_with("Nudge");
                 if !repeat || again {
                     self.run(a, area);
+                }
+                if self.canvas.note.is_some() {
+                    self.write_note_later(events);
+                    return;
                 }
                 if self.canvas.tasks.writing.is_some() {
                     // a fast hand wrote on before the frame was drawn
@@ -589,6 +604,9 @@ impl App {
                     {
                         return;
                     }
+                    if !add && !matches!(grip, Some(Grip::Scale(_))) && self.click_note(area, item, at) {
+                        return;
+                    }
                     if let Some(c) = self.colour_under(area, at).filter(|_| !add) {
                         self.copy_colour(c);
                         return;
@@ -607,8 +625,8 @@ impl App {
                         return;
                     }
                     // what is written until now stays, also when the move is given up
-                    if let Some(list) = self.canvas.tasks.writing.as_ref().map(|w| w.list) {
-                        self.next_step(list);
+                    if let Some(id) = self.written_in() {
+                        self.next_step(id);
                     }
                     if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
                         let kind = if matches!(g, Grip::Turn(_)) { Kind::Rotate } else { Kind::Scale };
@@ -647,8 +665,9 @@ impl App {
                         } else if self.canvas.hover.is_none() {
                             self.doc.board.selection.clear();
                         }
-                        if !self.canvas.hover.is_some_and(|u| self.canvas.tasks.writes(u.id())) {
+                        if !self.canvas.hover.is_some_and(|u| self.writes_in(u.id())) {
                             self.finish_tasks();
+                            self.finish_note();
                         }
                         self.canvas.menu_colour = self.colour_under(area, p);
                         self.menu_on_task(area, p);
@@ -661,8 +680,9 @@ impl App {
             }
             Gesture::None => {
                 if !over {
-                    if left && !self.chrome.modal() && !self.over_task_text(p) {
+                    if left && !self.chrome.modal() && !self.over_text(p) && !self.over_papers(p) {
                         self.finish_tasks();
+                        self.finish_note();
                     }
                     return;
                 }
@@ -677,13 +697,11 @@ impl App {
                     self.canvas.gesture = Gesture::Right(self.start_window_drag(p));
                     return;
                 }
-                if left && self.canvas.note.is_some() {
-                    self.finish_note();
-                }
                 // the writing ends with this, and then things may lie elsewhere
                 let (task, grip) = (self.task_spot(area, p), self.grip(area, p));
-                if left && !self.canvas.hover.is_some_and(|u| self.canvas.tasks.writes(u.id())) && grip.is_none_or(|_| self.chosen_list().is_none()) {
+                if left && !self.canvas.hover.is_some_and(|u| self.writes_in(u.id())) && grip.is_none_or(|_| self.chosen_list().is_none() && self.chosen_note().is_none()) {
                     self.finish_tasks();
+                    self.finish_note();
                 }
                 if let (Some(g), Some(frame)) = (grip, self.selection_frame()) {
                     self.point_with(frame, g, world, false);
@@ -705,7 +723,7 @@ impl App {
         }
     }
 
-    /// Double click: this one fills the window; again: back to where you were. A note opens for writing.
+    /// Double click: this one fills the window; again: back to where you were.
     fn double_click(&mut self, area: Rect, held: Held) {
         let time = self.time();
         let id = match self.canvas.hover {
@@ -722,11 +740,6 @@ impl App {
             }
         };
         let Some(item) = self.doc.board.get(id).cloned() else { return };
-        if let Content::Note(text) = item.content {
-            self.doc.board.begin();
-            self.canvas.edit_note(id, text);
-            return;
-        }
         match self.canvas.before_focus.take() {
             Some((was, camera)) if was == id => self.view.go(camera, time),
             before => {
@@ -774,6 +787,7 @@ impl App {
     pub fn selection_frame(&self) -> Option<Handles> {
         let corners = match self.doc.board.selected_units()[..] {
             [one] => self.outline_of(one).filter(|_| self.unit_shown(one)),
+            _ if self.doc.board.selected().all(|i| i.is_pin()) => None,
             _ => self.doc.board.selection_bounds().map(|b| [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]),
         };
         corners.map(Handles::new)

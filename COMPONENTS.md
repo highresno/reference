@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | Icon button | `icon_button` | src/chrome.rs |
 | Button with icon and name in the bar | `tool_button` | src/chrome.rs |
-| Row in a menu, list or search | `row` | src/chrome.rs |
+| Row in a menu, list or search, also with an icon | `row`, `row_with` | src/chrome.rs |
 | Button in a dialog | `button` | src/chrome.rs |
 | Switch | `toggle` | src/chrome.rs |
 | Text field | `field` | src/chrome.rs |
@@ -21,8 +21,11 @@
 | Something on a canvas, also one seen from outside | `App::draw_unit` | src/folderview.rs |
 | Rounded corners, each its own, also turned | `rounded` | src/palette.rs |
 | Card with colours | `App::draw_palette` | src/palette.rs |
-| Card with tasks, and what lies where on it | `App::draw_tasks`, `Card`, `Face` | src/tasks/card.rs |
-| Text on a card, sharp and broken the same at every zoom | `Letters`, `Face::write` | src/tasks/card.rs |
+| Card with tasks, and what lies where on it | `App::draw_tasks`, `Card` | src/tasks/card.rs |
+| Text on a card, sharp and broken the same at every zoom | `Letters`, `Face` | src/letters.rs |
+| A note, and what lies where on it | `App::draw_note`, `Look` | src/notes/look.rs |
+| Pins and their text | `App::draw_pins`, `pin_at` | src/notes/pins.rs |
+| Writing in a note | `App::write_note`, `note_editor` | src/notes/write.rs |
 | Ground behind the things on a canvas | `App::draw_plate` | src/folderview.rs |
 | Message with buttons in the corner | `Card` | src/update/mod.rs, view.rs |
 | One choice of a few, side by side | `choice` | src/chrome.rs |

@@ -221,13 +221,18 @@ impl App {
         Some(t)
     }
     pub fn settle_gesture(&mut self, keep: bool) {
-        let writing = self.canvas.tasks.writing.as_ref().map(|w| w.list);
+        let writing = self.written_in();
         // a new list or task that is still empty is no step, and moving it neither ends nor removes it
         let open = writing.is_some_and(|l| self.nothing_yet(l));
         match std::mem::take(&mut self.canvas.gesture) {
             Gesture::Pick(d) => self.end_dropper(&d),
             Gesture::Carry { colours, at } if keep => self.place_palette(colours, HELD_AT, at),
-            Gesture::Transform(t) if keep => self.lists_changed_width(&t),
+            Gesture::Transform(t) if keep => {
+                self.lists_changed_width(&t);
+                if t.kind == Kind::Move {
+                    self.doc.board.raise_notes();
+                }
+            }
             Gesture::Transform(t) if open => self.doc.board.put(&t.start.iter().map(|(id, i)| (*id, (**i).clone())).collect()),
             _ => {}
         }
@@ -261,6 +266,7 @@ impl App {
             return self.go_in(area, f);
         }
         let one = if everything { None } else { self.doc.board.selection_bounds() };
+        let one = self.chosen_note().and_then(|n| self.doc.board.get(n)).filter(|i| one.is_some() && i.is_pin()).map(|i| self.around_pin(i)).or(one);
         self.fit_to(area, one.map_or(Fitted::Everything, Fitted::Part));
         self.canvas.before_focus = None;
     }
@@ -330,6 +336,8 @@ impl App {
 
     pub fn why_not(&self, a: Action) -> bool {
         match a {
+            Action::AddTask if self.chosen_note().is_some() => true,
+            Action::WriteNote => self.chosen_note().is_some(),
             Action::AddTask | Action::HideDone | Action::ClearDone => self.chosen_list().is_some(),
             _ => !crate::keymap::command(a).selection || !self.doc.board.selection.is_empty(),
         }
@@ -345,7 +353,7 @@ impl App {
             return;
         }
         // saving does not interrupt writing
-        if self.canvas.note.is_some() && a != Save {
+        if !matches!(a, Save | WriteNote) {
             self.finish_note();
         }
         if !matches!(a, Save | AddTask | TaskAbout | Rename) {
@@ -483,16 +491,20 @@ impl App {
             SameHeight => self.doc.board.same_height(),
             Front => self.doc.board.reorder_selected(true),
             Back => self.doc.board.reorder_selected(false),
-            Note => {
-                let at = self.pointer_on_board(area);
-                let mut n = self.note(String::new());
-                n.set_centre(at);
-                let id = n.id;
-                self.doc.board.begin();
-                n.group = self.doc.board.at();
-                self.doc.board.add(vec![n], vec![]);
-                self.canvas.edit_note(id, String::new());
+            Note | AddSticky | AddText | AddPin => {
+                let at = self.spot_for_new(area);
+                if let Some(kind) = crate::notes::kind_of(a) {
+                    self.add_note(area, kind, at);
+                }
             }
+            AddMenu => self.chrome.ask_add(self.ctx.pointer_latest_pos().filter(|p| area.contains(*p)).unwrap_or(area.center())),
+            // Enter goes on with whatever is selected
+            WriteNote | AddTask if self.chosen_note().is_some() => {
+                if let Some(id) = self.chosen_note() {
+                    self.write_note(area, id, crate::tasks::Caret::End);
+                }
+            }
+            WriteNote => {}
             Draw => self.hold(Tool::Pen),
             Erase => self.hold(Tool::Eraser),
             HideInk => {
@@ -529,6 +541,8 @@ impl App {
                     self.ask_folder_name(f);
                 } else if let Some(list) = self.chosen_list() {
                     self.write_task(area, list, crate::tasks::NAME, crate::tasks::Caret::End);
+                } else if let Some(note) = self.chosen_note() {
+                    self.write_note(area, note, crate::tasks::Caret::End);
                 } else {
                     let one = self.doc.board.selected().next().map(|i| i.name.clone()).unwrap_or_default();
                     self.chrome.ask_name(one);
@@ -560,7 +574,8 @@ impl App {
                 self.view.zoom_to(area, at, n / of / self.ctx.pixels_per_point(), Some((now, theme::FRAME_TIME)));
             }
             Solo => {
-                let picked = self.doc.board.selection.clone();
+                // a pin is nothing to look at without its picture
+                let picked: HashSet<ItemId> = self.doc.board.selected().filter_map(|i| if i.is_pin() { i.stands_in() } else { Some(i.id) }).collect();
                 match &mut self.solo {
                     // something else than all of it: only that
                     Some(s) if !picked.is_empty() && picked != s.items => {
@@ -689,9 +704,8 @@ impl App {
     /// Where on the web it came from.
     pub fn link_of(&self, item: &Item) -> Option<String> {
         let link = match &item.content {
-            crate::board::Content::Note(t) => t.split_whitespace().find(|w| w.starts_with("http")).map(str::to_string),
-            crate::board::Content::Palette(_) | crate::board::Content::Drawing(_) | crate::board::Content::Tasks(_) => None,
             crate::board::Content::Media(_) => self.doc.media(item)?.url.clone(),
+            _ => item.words()?.split_whitespace().find(|w| w.starts_with("http")).map(str::to_string),
         };
         link.filter(|l| l.starts_with("https://") || l.starts_with("http://"))
     }
@@ -702,7 +716,9 @@ impl App {
         board.selected().filter(|i| board.ink(i).is_some_and(|k| !k.blank())).map(|i| i.id).collect()
     }
     pub fn shown(&self, id: ItemId) -> bool {
-        self.solo.as_ref().is_none_or(|s| s.items.contains(&id) || id >= s.from)
+        let seen = |id: ItemId| self.solo.as_ref().is_none_or(|s| s.items.contains(&id) || id >= s.from);
+        // a pin is seen with its picture, and also when it was made now
+        seen(id) || self.doc.board.get(id).and_then(Item::stands_in).is_some_and(seen)
     }
     pub fn end_solo(&mut self) {
         if let Some(s) = self.solo.take() {
@@ -727,7 +743,7 @@ impl App {
     fn next_item(&mut self, area: Rect, on: bool) {
         // with one item alone on screen the next one takes its place
         let alone = self.solo.as_ref().is_some_and(|s| s.items.len() == 1);
-        let order = self.doc.board.reading_order(|i| (alone || self.shown(i.id)) && i.group == self.doc.board.at());
+        let order = self.doc.board.reading_order(|i| !i.is_pin() && (alone || self.shown(i.id)) && i.group == self.doc.board.at());
         if order.is_empty() {
             return;
         }

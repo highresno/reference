@@ -20,6 +20,7 @@ mod handles;
 mod import;
 mod ink;
 mod keymap;
+mod letters;
 mod media;
 mod notes;
 mod palette;

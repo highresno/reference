@@ -8,7 +8,12 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Item | `Item` | src/board.rs | One thing on the board: placed media, a note, a palette or a task list |
 | Media | `Media` | src/board.rs | The file behind an item. The same file is stored once, however many items show it |
 | Vector | `MediaKind::Vector` | src/board.rs | SVG, PDF, AI |
-| Note | `Content::Note` | src/board.rs | Text on the board |
+| Note | `Item::note`, `notes::Kind` | src/notes/mod.rs | Any of the four: card, sticky, text or pin |
+| Card | `Content::Note` | src/notes | T. The first line is its name. Was the only "Note" until 2026-12-28, which is why the code says so |
+| Sticky, paper | `Content::Sticky`, `Paper` | src/notes | Square, in one of five colours. The letters fill it |
+| Text | `Content::Text` | src/notes | Letters without a ground, also on top of a picture |
+| Pin on a picture | `Content::Pin` | src/notes/pins.rs, src/board/noted.rs | A number with a text behind it. Belongs to the picture it stands on. Not the pins of the file window |
+| Add menu | `Action::AddMenu`, `ADD` | src/chrome.rs | Ctrl+A. Everything that can be put on the board. Select all was here and is Ctrl+Shift+A since 2026-12-28 |
 | Palette | `Content::Palette` | src/palette.rs | A card with colours on the board. Click a colour to copy its hex, drag it to move it |
 | Task list | `Content::Tasks`, `Tasks` | src/tasks | Shift+T. A card with things to do and a bar for how far along they are. Its name is the name of the item. Not selected it can only be ticked |
 | Task, subtask | `Task`, `Task::sub` | src/tasks/mod.rs | One level of subtasks. A task with subtasks is done when they all are, and only they are counted |
@@ -49,7 +54,7 @@ One row per concept. Code names are generic and stable. UI names can change.
 | Update home | `paths::home` | src/paths.rs | `%LOCALAPPDATA%\ReferenceApp`, made by tools/setup.ps1 |
 | Launcher | `reference-launcher` | launcher/ | Starts the app and swaps versions while it is closed |
 | Save, Open board, Add files, Find missing file | `Explorer`, `Files` | src/explorer, src/files.rs | The file window. One window for all four; knows nothing about boards, so that other apps can use it (`Host` says what is this app's own). Was the Save popup and the Windows dialogs until 2026-12-26 |
-| Pin | `Settings::pins` | src/explorer/view/places.rs | A folder kept on the left side of the file window, under the app's name. Only in this app. Not "Always on top", which has the same icon |
+| Pin in the file window | `Settings::pins` | src/explorer/view/places.rs | A folder kept on the left side of the file window, under the app's name. Only in this app. Not "Always on top", which has the same icon |
 | Drives | `Drive` | src/platform/drives.rs | Also remembered network drives that do not answer |
 | Next / lower version | `name::version` | src/explorer/name.rs | `v02` at the end of the name |
 | Show all subfolders at once | `Explorer::flat` | src/explorer/list.rs | |

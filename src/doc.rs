@@ -1,7 +1,7 @@
 //! The open board: opening, saving, leaving and getting back.
 
 use crate::app::App;
-use crate::board::{Board, Content, Item, Media};
+use crate::board::{Board, Item, Media};
 use crate::camera::View;
 use crate::canvas::{Canvas, Fitted};
 use crate::gpu::{Gpu, Pictures};
@@ -86,11 +86,7 @@ impl Doc {
         // boards open on the board itself, looking at the same thing
         let c = self.board.trail().iter().rev().fold(view.target(), |c, f| c.through(self.board.lens(*f)));
         // a note nobody has written in yet is not worth keeping
-        let blank = |i: &Item| match &i.content {
-            Content::Note(t) => t.trim().is_empty(),
-            Content::Tasks(l) => l.untouched(&i.name),
-            Content::Media(_) | Content::Palette(_) | Content::Drawing(_) => false,
-        };
+        let blank = crate::tasks::untouched;
         let items: Vec<Item> = self.board.items().iter().filter(|i| !blank(i)).map(|i| (**i).clone()).collect();
         BoardState { inks: self.board.inks_of(items.iter()), items, folders: self.board.folders().to_vec(), camera: Some([c.zoom, c.centre.x, c.centre.y]) }
     }

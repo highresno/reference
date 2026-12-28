@@ -10,6 +10,7 @@ use crate::app::App;
 use crate::board::{Content, FULL_CROP, GAP, Item, ItemId, Unit};
 use crate::canvas::Gesture;
 use crate::keymap::Action;
+use crate::notes::Kind;
 use crate::theme::{self, Tokens};
 use egui::{CursorIcon, Painter, PointerButton, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use std::collections::HashMap;
@@ -142,7 +143,7 @@ impl App {
             _ => {}
         }
     }
-    /// Lists are as high as what is in them.
+    /// Lists and notes are as large as what is in them.
     pub fn fit_lists(&mut self) {
         let things = self.doc.board.items().len();
         if self.canvas.tasks.measured.1 != things {
@@ -150,26 +151,32 @@ impl App {
             self.canvas.tasks.remeasure();
             self.canvas.tasks.measured.1 = things;
         }
-        let lists: Vec<Arc<Item>> = self.doc.board.items().iter().filter(|i| i.list().is_some()).cloned().collect();
+        let fits = |i: &&Arc<Item>| i.grows() || matches!(i.note(), Some(Kind::Text | Kind::Sticky));
+        let lists: Vec<Arc<Item>> = self.doc.board.items().iter().filter(fits).cloned().collect();
         self.canvas.tasks.measured.0.retain(|id, _| lists.iter().any(|l| l.id == *id));
-        let follow = !self.canvas.moving();
+        let (follow, saved) = (!self.canvas.moving(), !self.doc.unsaved());
         for item in lists {
             if self.canvas.tasks.measured.0.get(&item.id).is_some_and(|m| Arc::ptr_eq(m, &item)) {
                 continue;
             }
-            let Some(high) = item.list().map(|l| self.card(&item, l).size.y) else { continue };
-            if (high - item.h).abs() > 0.5 {
-                self.doc.board.fit_height(item.id, high, follow, self.canvas.tasks.writes(item.id));
+            let size = item.list().map(|l| self.card(&item, l).size).or_else(|| self.look(&item).map(|l| l.size));
+            let Some(size) = size else { continue };
+            if (size - vec2(item.w, item.h)).abs().max_elem() > 0.5 {
+                self.doc.board.fit_size(item.id, size, follow, self.writes_in(item.id));
             }
             if let Some(now) = self.doc.board.items().iter().find(|i| i.id == item.id) {
                 self.canvas.tasks.measured.0.insert(item.id, now.clone());
             }
         }
+        // a board that was made by an older version is not changed because the letters are others now
+        if saved {
+            self.doc.saved = self.doc.board.revision;
+        }
     }
 
     /// While one is made wider nothing makes room for it. That happens when it is let go.
     pub fn lists_changed_width(&mut self, t: &crate::transform::Transform) {
-        for i in t.start.values().filter(|i| i.list().is_some()) {
+        for i in t.start.values().filter(|i| i.grows()) {
             if self.doc.board.get(i.id).is_some_and(|n| n.w != i.w) {
                 self.doc.board.fit_height(i.id, i.h, false, false);
             }
@@ -361,7 +368,7 @@ impl App {
     pub fn run_task(&mut self, a: Action, area: Rect) {
         match a {
             Action::AddTaskList => {
-                let at = self.pointer_on_board(area);
+                let at = self.spot_for_new(area);
                 self.add_list(area, at);
                 return;
             }

@@ -131,12 +131,7 @@ impl App {
         }
         self.canvas.drawn += 1;
         match &item.content {
-            Content::Note(text) => {
-                // the one being written is drawn by its editor
-                if self.canvas.note.as_ref().is_none_or(|n| n.0 != item.id) {
-                    self.draw_note(painter, f.area, item, text, f.t);
-                }
-            }
+            Content::Note(_) | Content::Sticky(_) | Content::Text(_) | Content::Pin(_) => self.draw_note(painter, f, item),
             Content::Palette(_) => self.draw_palette(painter, f.area, item, f.t),
             Content::Tasks(list) => self.draw_tasks(painter, f, item, list),
             Content::Media(hash) => {
@@ -223,6 +218,9 @@ impl App {
     // ---------- what is under the pointer ----------
 
     pub fn under(&self, area: Rect, p: Pos2) -> Option<Unit> {
+        if let Some((pin, _)) = self.pin_at(area, p) {
+            return Some(Unit::Item(pin));
+        }
         if let Some(list) = self.writes_at(area, p) {
             return Some(Unit::Item(list));
         }
@@ -233,7 +231,7 @@ impl App {
         board.on(board.at()).iter().rev().copied().find(|u| {
             self.unit_shown(*u)
                 && if let Unit::Item(i) = u {
-                    board.get(*i).is_some_and(|i| if i.is_drawing() { self.touches_drawing(i, world) } else { i.contains(world) })
+                    board.get(*i).is_some_and(|i| !i.is_pin() && if i.is_drawing() { self.touches_drawing(i, world) } else { i.contains(world) })
                 } else {
                     board.place_of(*u).is_some_and(|r| r.contains(world))
                 }
@@ -267,8 +265,10 @@ impl App {
     /// Outlines of what is selected or pointed at, straight around folders.
     pub fn outline_of(&self, unit: Unit) -> Option<[Pos2; 4]> {
         match unit {
-            // a list is written in upright
-            Unit::Item(i) if self.canvas.tasks.writes(i) => self.doc.board.get(i).map(|i| Item { rot: 0.0, ..i.clone() }.corners()),
+            // the dot of a pin says it all
+            Unit::Item(i) if self.doc.board.get(i).is_some_and(Item::is_pin) => None,
+            // a list or a note is written in upright
+            Unit::Item(i) if self.writes_in(i) => self.doc.board.get(i).map(|i| Item { rot: 0.0, ..i.clone() }.corners()),
             Unit::Item(i) => self.doc.board.get(i).map(|i| i.corners()),
             Unit::Folder(_) => self.doc.board.place_of(unit).map(|b| [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]),
         }
