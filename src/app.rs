@@ -94,12 +94,15 @@ pub struct App {
     /// Only in an app that updates itself.
     pub updates: Option<Updates>,
     pub leaving_for_update: bool,
+    /// The size of the window in the log, and when it was written there.
+    noted_size: (egui::Vec2, f64),
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, resume: Option<PathBuf>, bench: Option<crate::bench::Bench>) -> Result<Self, String> {
         let ctx = cc.egui_ctx.clone();
         let gpu = Arc::new(Gpu::new(cc.wgpu_render_state.clone().ok_or("No graphics card was found")?));
+        crate::report::survive(&gpu.state.device);
         log::info!("graphics: {:?}", gpu.state.adapter.get_info());
         let prefs = Prefs::load();
         theme::install_fonts(&ctx);
@@ -156,6 +159,7 @@ impl App {
             release_pointer: false,
             updates: if bench.is_none() { Updates::start(&ctx) } else { None },
             leaving_for_update: false,
+            noted_size: (egui::Vec2::ZERO, f64::MIN),
             bench,
             tabs: vec![],
             ctx,
@@ -804,6 +808,15 @@ impl App {
         self.ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if self.prefs.on_top { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal }));
     }
 
+    /// So that the log tells how large the window was when something went wrong.
+    fn note_size(&mut self, area: Rect) {
+        let (now, scale) = (self.time(), self.ctx.pixels_per_point());
+        if area.size() != self.noted_size.0 && now - self.noted_size.1 > 0.25 {
+            self.noted_size = (area.size(), now);
+            log::info!("window {:.0} x {:.0} at {scale}", area.width() * scale, area.height() * scale);
+        }
+    }
+
     fn watch_focus(&mut self) {
         let focused = self.ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // as in Create: what follows the pointer is let go when another program takes over
@@ -886,6 +899,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let began = Instant::now();
         let area = ui.max_rect();
+        self.note_size(area);
         self.watch_focus();
         self.receive(area);
         self.watch_copy();
@@ -932,5 +946,6 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.leave_for_update();
         self.shut_for_good();
+        crate::report::goodbye();
     }
 }

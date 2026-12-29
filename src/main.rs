@@ -32,6 +32,7 @@ mod placing;
 mod platform;
 mod player;
 mod prefs;
+mod report;
 mod seethrough;
 mod share;
 mod store;
@@ -42,26 +43,7 @@ mod transform;
 mod update;
 
 use eframe::egui_wgpu::wgpu;
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
-
-struct FileLog(Mutex<std::fs::File>);
-impl log::Log for FileLog {
-    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-        m.level() <= if m.target().starts_with("reference") { log::Level::Info } else { log::Level::Warn }
-    }
-    fn log(&self, r: &log::Record<'_>) {
-        if self.enabled(r.metadata()) {
-            let line = format!("{} {}: {}\n", r.level(), r.target(), r.args());
-            eprint!("{line}");
-            if let Ok(mut f) = self.0.lock() {
-                let _ = f.write_all(line.as_bytes());
-            }
-        }
-    }
-    fn flush(&self) {}
-}
 
 fn main() -> eframe::Result {
     // how the update button sees that a new version can start at all
@@ -69,17 +51,7 @@ fn main() -> eframe::Result {
         println!("{}", option_env!("REFERENCE_COMMIT").unwrap_or(env!("CARGO_PKG_VERSION")));
         return Ok(());
     }
-    let log = paths::data().join("log.txt");
-    let _ = std::fs::rename(&log, log.with_file_name("log.before.txt"));
-    if let Ok(f) = std::fs::File::create(log) {
-        let _ = log::set_boxed_logger(Box::new(FileLog(Mutex::new(f))));
-        log::set_max_level(log::LevelFilter::Info);
-    }
-    std::panic::set_hook(Box::new(|p| {
-        let text = format!("{p}\n{}", std::backtrace::Backtrace::force_capture());
-        log::error!("{text}");
-        keep_crash(&text);
-    }));
+    report::start();
 
     let mut open: Vec<PathBuf> = Vec::new();
     let mut bench = None;
@@ -93,6 +65,7 @@ fn main() -> eframe::Result {
                 if let Err(e) = platform::associate() {
                     log::error!("{e}");
                 }
+                report::goodbye();
                 return Ok(());
             }
             _ => open.push(PathBuf::from(&a).canonicalize().map_or_else(|_| PathBuf::from(&a), without_prefix)),
@@ -137,19 +110,8 @@ fn main() -> eframe::Result {
             ..Default::default()
         });
     }
+    report::try_again(&mut options.wgpu_options);
     eframe::run_native("reference", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, resume, bench)?))))
-}
-
-/// The log is gone after two starts. This file stays, so that a crash can still be read days later.
-fn keep_crash(text: &str) {
-    let path = paths::data().join("crashes.txt");
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
-        let _ = std::fs::remove_file(&path);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let version = option_env!("REFERENCE_COMMIT").unwrap_or(env!("CARGO_PKG_VERSION"));
-        let _ = writeln!(f, "{} {version}\n{text}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
-    }
 }
 
 /// `\\?\C:\x` is right but no program shows it, and some can't open it.
